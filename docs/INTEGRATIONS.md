@@ -44,26 +44,30 @@ VOXTRAL_ENABLED=true
 VOXTRAL_BASE_URL=http://${SPARK_HOST}:8002/v1
 VOXTRAL_MODEL=qwen3-tts              # qwen3-tts-clone for clone mode
 VOXTRAL_VOICE_DESCRIPTION="A warm, expressive adult voice with natural cadence."
-VOXTRAL_STREAMING=true               # recommended: first audio ~0.4 s
-VOXTRAL_API_KEY=<YOUR_API_KEY>
+VOXTRAL_STREAMING=true               # recommended: speech starts while the reply is still generating
+# VOXTRAL_API_KEY is not needed: the streaming server does not check a key
 ```
+
+For a cloned voice set `VOXTRAL_MODEL=qwen3-tts-clone` and
+`VOXTRAL_VOICE` to a voice id from `GET /v1/audio/voices`.
 
 ### Audio format on the wire
 
-- **Streaming (recommended, v0.3.0):** `stream: true` +
+- **Streaming (recommended):** `stream: true` +
   `response_format: "pcm"` yields raw **s16le mono 24 kHz** chunks as
-  they are generated (chunked transfer-encoding; read the
-  `x-audio-sample-rate` response header rather than hardcoding 24 kHz).
+  they are generated (chunked transfer-encoding).
   matrix-voip-agent does exactly this when `VOXTRAL_STREAMING=true` and
-  pipes the chunks straight into PipeWire — first audio ~0.4 s.
+  pipes the chunks straight into PipeWire. First audio arrives after
+  about 0.4 s on a DGX Spark and under 0.1 s on an RTX 5090.
 - **Non-streaming:** the server returns **WAV (24 kHz mono 16-bit PCM by
   default)**. matrix-voip-agent strips the RIFF header (`data` chunk
   offset) and pipes the raw PCM to `pw-play -r 24000 -f s16 -c 1`.
 - If you're rolling your own bridge, that's the contract: POST JSON with
   `input` text, get back audio bytes (or a chunked stream). Read the
-  sample rate from the `x-audio-sample-rate` header or the WAV header
+  sample rate from `sample_rate` in `GET /health` or from the WAV header
   (offset 24, little-endian uint32) — don't hardcode 24 kHz on the
-  client side, future model variants may differ.
+  client side, future model variants may differ. A streamed WAV has an
+  open length in its header (`0xFFFFFFFF`).
 
 ---
 
@@ -82,11 +86,15 @@ client = OpenAI(base_url=f"http://{SPARK_HOST}:8002/v1", api_key="<YOUR_API_KEY>
 resp = client.audio.speech.create(
     model="qwen3-tts",
     input="The quick brown fox jumps over the lazy dog.",
-    voice="A warm, expressive adult voice.",
-    response_format="wav",
+    voice="alloy",
+    instructions="A warm, expressive adult voice.",
+    response_format="wav",   # wav, pcm or flac; the streaming server has no mp3
 )
 resp.stream_to_file("speech.wav")
 ```
+
+The voice description belongs in `instructions`. A description sent in
+`voice` also reaches the model.
 
 ### TypeScript
 
@@ -112,6 +120,11 @@ fs.writeFileSync("speech.wav", buf);
 
 ## 3. OpenWebUI
 
+> Sections 3 and 4 were written for the v0.1 build and have not been
+> re-checked against the streaming server. It answers the same
+> endpoint, but returns `wav`, `pcm` or `flac` only: a client that asks
+> for `mp3` gets `400`.
+
 OpenWebUI's Audio settings expect an OpenAI-compatible TTS endpoint:
 
 ```
@@ -123,8 +136,8 @@ Settings → Audio → Text-to-Speech Engine: OpenAI
 ```
 
 The "voice" field is sent as the OpenAI `voice` param, which this server
-treats as the VoiceDesign description — so any natural-language voice
-description works. (Set TTS Model to `qwen3-tts-clone` and Voice to a
+hands to the model as part of the voice instruction — so any
+natural-language voice description works. (Set TTS Model to `qwen3-tts-clone` and Voice to a
 cloned-voice id from `GET /v1/audio/voices` for clone mode.)
 
 ---
@@ -168,28 +181,27 @@ curl -sf -X POST http://${SPARK_HOST}:8002/v1/audio/speech \
   --output speech.wav
 ```
 
-Request body fields (v0.3.0 — full reference with sampling knobs and
-aliases in the [README API reference](../README.md#api-reference-v030-from-the-live-openapi)):
+Request body fields of the streaming server (full reference in the
+[README API reference](../README.md#api-reference)):
 
 | field             | required | notes                                                      |
 | ----------------- | :------: | ---------------------------------------------------------- |
 | `input`           |    ✓     | Text to synthesize.                                        |
 | `model`           |          | `qwen3-tts` (default, VoiceDesign) or `qwen3-tts-clone` (voice clone). |
 | `mode`            |          | `voice_design` \| `voice_clone` — alternative to picking via `model`. |
-| `voice`           |          | Free-form voice description, or a cloned-voice id from `GET /v1/audio/voices` (clone mode). |
-| `instructions`    |          | VoiceDesign instruction text (aliases `instruct`, `prompt`). |
-| `ref_audio` / `ref_text` |   | Clone reference sample + transcript.                       |
-| `response_format` |          | `wav` (default), `flac`, `mp3`, or `pcm` (raw s16le — recommended for streaming). |
-| `stream`          |          | `true` to stream chunks as they are generated.             |
-| `chunk_size`      |          | Streaming codec frames per audio chunk.                    |
-| `language`        |          | Full language name: `English`, `Chinese`, `Auto`, ... Auto-detect if omitted. |
-| `speed`           |          | Accepted for OpenAI compatibility; **currently ignored**.  |
-| sampling knobs    |          | `max_new_tokens` (1–8192, def 2048), `min_new_tokens`, `temperature` (def 0.9), `top_k` (def 50), `top_p` (def 1.0), `repetition_penalty` (def 1.05). |
+| `voice`           |          | A voice id from `GET /v1/audio/voices` (clone mode). In VoiceDesign mode it is used only when `instructions` is absent. |
+| `instructions`    |          | VoiceDesign voice description (aliases `instruct`, `prompt`). |
+| `ref_audio` / `ref_text` |   | Clone reference clip + transcript, instead of a library voice. |
+| `response_format` |          | `wav` (default), `pcm` (raw s16le — recommended for streaming) or `flac`. |
+| `stream`          |          | `true` marks the request as live. `wav` and `pcm` are sent as they are generated either way. |
+| `language`        |          | Full language name: `English`, `Chinese`, ... Default: the server's setting (`English`). |
+| `speed`           |          | Accepted for OpenAI compatibility; **ignored**.            |
+| sampling          |          | `max_new_tokens` for both modes; `temperature`, `top_k`, `top_p`, `do_sample` for clone mode. |
 
-Auth: clients send `Authorization: Bearer <YOUR_API_KEY>` — the key is
-operator-configured on the deployment, and enforcement depends on it.
-Put an auth proxy in front for any non-trusted network; never expose
-port 8002 publicly.
+Auth: the streaming server has none and ignores the `Authorization`
+header. Bind it to localhost or limit the port with a firewall, put an
+auth proxy in front for any non-trusted network, and never expose port
+8002 publicly.
 
 ---
 
@@ -212,8 +224,7 @@ boot — flash-attn auto-falls back to SDPA at runtime if the kernel can't
 load. Re-build with the right `FLASH_ATTN_CUDA_ARCHS` if you want native
 flash-attn there too.
 
-The **v0.3.0 streaming build** runs on the
+The **streaming server** runs on the
 [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts)
-CUDA-graph engine instead; for portability of that path see the engine
-repo and the DGX Spark packaging at
-[mARTin-B78/dgx-spark-faster-qwen3-tts](https://github.com/mARTin-B78/dgx-spark-faster-qwen3-tts).
+CUDA-graph engine instead. We have run it on aarch64 (DGX Spark) and on
+x86_64 (RTX 5090 under WSL2) with the versions in `requirements.txt`.

@@ -6,10 +6,18 @@ three OpenAI-compatible endpoints on a shared Docker bridge, with
 downstream clients (Matrix server, agents, custom apps) speaking to it
 over the LAN.
 
+> **How we run it now.** Since November 2026 the LLM stays on the Spark
+> and TTS and ASR run on a second GPU host (an RTX 5090), as plain
+> services rather than containers. First audio dropped from about 0.4 s
+> to under 0.1 s. The measurements and settings are in the
+> [realtime voice page](https://github.com/AEON-7/matrix-voip-agent/blob/main/docs/REALTIME-VOICE.md).
+> The single-host layout below still works. Its TTS box is the streaming
+> server from this repo; the figures on this page are from the Spark.
+
 ## Topology
 
 ```
-                      ┌──────────────────────── DGX Spark (192.168.1.116) ─────────────────────────┐
+                      ┌──────────────────────── DGX Spark (SPARK_HOST) ────────────────────────────┐
                       │                                                                             │
                       │   docker bridge "aeon-stack" (172.20.0.0/16)                                │
                       │   ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐          │
@@ -53,7 +61,7 @@ over the LAN.
 | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ---- |
 | LLM main — [Qwen3.6-27B AEON Ultimate MTP-XS](https://github.com/AEON-7/Qwen3.6-27B-AEON-Ultimate-Uncensored-DFlash) | `ghcr.io/aeon-7/vllm-aeon-ultimate-dflash:qwen36-v3`                            | 8000 |
 | ASR — [qwen3-asr-server](https://github.com/AEON-7/qwen3-asr-server)                                 | `ghcr.io/aeon-7/qwen3-asr-server:latest`                                       | 8001 |
-| **TTS** (this repo)                                                                                  | v0.3.0 streaming build — see [README → Deploying](../README.md#deploying-the-v030-streaming-build); legacy v0.1: `ghcr.io/aeon-7/qwen3-tts-server:latest` | 8002 |
+| **TTS** (this repo)                                                                                  | streaming server, built from this repo's `Dockerfile` (see [README → Quick start](../README.md#quick-start)); legacy v0.1: `ghcr.io/aeon-7/qwen3-tts-server:latest` | 8002 |
 
 Bring up all three, joined to the same `aeon-stack` bridge. Order doesn't
 matter functionally, but bring up the heavy LLM main first if memory is tight.
@@ -95,19 +103,31 @@ docker run -d --name qwen3-asr \
   ghcr.io/aeon-7/qwen3-asr-server:latest
 ```
 
-### TTS bring-up (this image)
+### TTS bring-up (this repo)
+
+Build the image and fetch the models as in the
+[README quick start](../README.md#in-docker), then:
 
 ```bash
 docker run -d --name qwen3-tts \
   --runtime nvidia --network aeon-stack -p 8002:8002 \
-  --shm-size=4gb --restart unless-stopped \
-  -v ${HOME}/.cache/huggingface:/root/.cache/huggingface \
+  --restart unless-stopped \
+  -v "$PWD/models:/app/models:ro" -v "$PWD/voices:/app/voices" -v qwen3-tts-cache:/app/cache \
   -e NVIDIA_VISIBLE_DEVICES=all \
-  ghcr.io/aeon-7/qwen3-tts-server:latest
+  -e TTS_ENV=/app/deploy/tts.env.dgx-spark \
+  qwen3-tts-server:streaming
 ```
 
-(See [`deploy/deploy-stack.sh`](../deploy/deploy-stack.sh) for an
-interactive one-shot that does TTS + lays out the next-step ASR + LLM
+`-p 8002:8002` opens the port to the LAN so the voice agent on the other
+host can reach it. The server has no authentication: limit the port to
+that host with a firewall.
+
+The image was built and tested on x86_64. On the Spark we ran the same
+server from a Python environment instead (README, "In a Python
+environment"), with `deploy/tts.env.dgx-spark`.
+
+([`legacy/deploy-stack.sh`](../legacy/deploy-stack.sh) is an interactive
+one-shot for the legacy v0.1 image that also lays out the ASR and LLM
 commands.)
 
 ## Memory budget on Spark (128 GB unified)
@@ -116,7 +136,7 @@ commands.)
 | --------------------------------------------- | -----------------------: | ---------: |
 | qwen36-aeon-xs (27B NVFP4 + DFlash, BF16 KV)  |                    0.75  |    ~96 GB  |
 | qwen3-asr (0.6B)                              |              0.06–0.08  |   ~5–10 GB |
-| qwen3-tts (v0.3.0: 1.7B VoiceDesign + 1.7B Base, faster-qwen3-tts) |    n/a |  ~4 GB CUDA per model |
+| qwen3-tts (streaming server: 1.7B VoiceDesign + 1.7B Base) |    n/a |  ~4 GB CUDA per model |
 | host kernel + buffer cache + Docker overhead  |                       — |    ~10 GB  |
 | free / margin                                 |                       — | **~10 GB** |
 
@@ -126,8 +146,8 @@ on unified-memory Spark — see the
 
 ## Latency budget (measured, hot path)
 
-With the v0.3.0 **streaming** TTS build (faster-qwen3-tts engine,
-`VOXTRAL_STREAMING=true` on the agent side):
+With the **streaming** TTS server on the Spark (faster-qwen3-tts engine,
+`VOXTRAL_STREAMING=true` on the agent side), measured in June 2026:
 
 | stage                                       | wall      |
 | ------------------------------------------- | --------- |

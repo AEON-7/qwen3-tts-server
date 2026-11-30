@@ -5,257 +5,392 @@
 OpenAI-compatible `/v1/audio/speech` server for
 [**Qwen3-TTS-12Hz-1.7B**](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign)
 with **realtime chunked streaming**: audio is sent while the GPU is still
-generating. Runs on the
+generating. It runs on the
 [**faster-qwen3-tts**](https://github.com/andimarafioti/faster-qwen3-tts)
-CUDA-graph engine, on **NVIDIA DGX Spark** (GB10 / Blackwell).
+CUDA-graph engine.
 
-Two modes, served side-by-side:
+Two modes, served side by side from one process:
 
-- **VoiceDesign** (`model: qwen3-tts`) — describe the voice you want in
-  free-form natural language, per request.
-- **VoiceClone** (`model: qwen3-tts-clone`) — zero-shot clone from a
-  ~3-second reference sample, or pick a pre-cloned voice from the
-  server's `GET /v1/audio/voices` library.
+- **VoiceDesign** (`model: qwen3-tts`): describe the voice you want in
+  plain language, per request.
+- **Voice clone** (`model: qwen3-tts-clone`): speak in a voice from the
+  server's library (`GET /v1/audio/voices`), or clone from a reference
+  clip sent with the request.
 
-Measured on DGX Spark (v0.3.0, streaming): **first audio in ~0.4 s**,
-then ~2 s of audio delivered per ~1.16 s of wall time (**~1.65–1.75×
-realtime**) — playback starts almost immediately instead of waiting
-~12.7 s for a 22 s reply to fully synthesize.
+| Host | First audio | Speed against realtime | Measured |
+| --- | --- | --- | --- |
+| RTX 5090 (32 GB), WSL2 | **85 to 97 ms** | **3.5× to 5.4×** | November 2026, this source |
+| DGX Spark (GB10) | about 0.4 s | 1.65× to 1.75× | June 2026, an earlier revision |
 
-For the matching ASR sidecar see
-[**qwen3-asr-server**](https://github.com/AEON-7/qwen3-asr-server).
+For the matching ASR server see
+[**qwen3-asr-server**](https://github.com/AEON-7/qwen3-asr-server). For
+the voice agent that uses both, and the full write-up of the tuning, see
+[**matrix-voip-agent**](https://github.com/AEON-7/matrix-voip-agent) and its
+[realtime voice page](https://github.com/AEON-7/matrix-voip-agent/blob/main/docs/REALTIME-VOICE.md).
 
-> ## ⚠️ Versions — read this first
+> ## What is in this repo
 >
-> - **This repo's code (`server.py`, `Dockerfile`, and the
->   `ghcr.io/aeon-7/qwen3-tts-server:latest` image) is the original
->   v0.1.0 build**: a non-streaming FastAPI wrapper around the
->   `qwen-tts` SDK (bf16 + flash-attn 2), VoiceDesign only. It works,
->   but it does **not** stream, clone voices, or expose
->   `/v1/audio/voices`. Its instructions are kept below under
->   [Legacy v0.1 build](#legacy-v01-build-non-streaming-qwen-tts-sdk).
-> - **The API documented in this README is the author's deployed v0.3.0
->   build** (`Qwen3-TTS VoiceDesign + VoiceClone Server`), the same
->   `server.py` evolved onto the **faster-qwen3-tts** streaming engine.
->   Everything below is verified against the live server's
->   `/openapi.json` and measured behavior. **Publishing the v0.3.0
->   source to this repo is pending.**
-> - The same capability is available today from upstream: the
->   [**faster-qwen3-tts**](https://github.com/andimarafioti/faster-qwen3-tts)
->   engine (stock Qwen weights, CUDA-graph streaming) and its DGX Spark
->   packaging
->   [**mARTin-B78/dgx-spark-faster-qwen3-tts**](https://github.com/mARTin-B78/dgx-spark-faster-qwen3-tts)
->   (Docker image `martinb78/faster-qwen3-tts-dgx-spark:latest-streaming`,
->   voice library mounted at `/voices` — this matches the deployed
->   server's `/health`).
+> - **`server.py` is the streaming server we run**, build v2.3 of the
+>   streaming line, plus optional switches added for a desktop GPU
+>   (model copies, a CUDA stream per copy, exit on a CUDA error). It ran
+>   on a DGX Spark and now runs on an RTX 5090.
+> - **`legacy/` is the first build (v0.1)**: non-streaming, one model, no
+>   clone. The published image `ghcr.io/aeon-7/qwen3-tts-server:latest`
+>   still contains that build. See [legacy/README.md](legacy/README.md).
+> - **No image of the streaming server is published yet.** Build it from
+>   the `Dockerfile` here, or run it in a Python environment.
+> - Earlier versions of this README described a `0.3.0` API read from a
+>   server we ran before this one. Where the two differ (health fields,
+>   the voice list, some request fields, response headers), the
+>   reference below is the correct one: it is taken from this source.
 
-## Performance — measured (v0.3.0 streaming, DGX Spark)
+## Quick start
 
-| metric                                   | measured                      |
-| ---------------------------------------- | ----------------------------- |
-| Time to first audio chunk (streaming)    | **~0.4 s**                    |
-| Sustained generation rate                | ~2 s audio per ~1.16 s wall (**~1.65–1.75× realtime**) |
-| Non-streaming (full synthesis), 22 s reply | ~12.7 s wait before first byte |
-| Voice-agent starts speaking (matrix-voip-agent, `VOXTRAL_STREAMING=true`) | ~1.0 s into the turn |
+You need an NVIDIA GPU with about 10 GB free, a recent driver, and
+Python 3.12 or Docker with the NVIDIA container runtime.
 
-Wire format while streaming: chunked transfer-encoding; raw PCM is
-**s16le mono 24 kHz** (read the `x-audio-sample-rate` response header
-rather than hardcoding it).
+### In a Python environment
 
-## API reference (v0.3.0, from the live OpenAPI)
+This is how we run it.
 
-Title: `Qwen3-TTS VoiceDesign + VoiceClone Server`, version `0.3.0`.
+```bash
+git clone https://github.com/AEON-7/qwen3-tts-server
+cd qwen3-tts-server
+bash deploy/install.sh                      # ./venv, and both models into ./models (about 8.5 GB)
+cp deploy/tts.env.rtx5090 deploy/tts.env    # or deploy/tts.env.dgx-spark
+bash deploy/run-tts.sh                      # 127.0.0.1:8002
+```
+
+In a second terminal, once the log says `Ready`:
+
+```bash
+python3 scripts/smoke.py                    # health, both voices, time to first audio
+```
+
+`deploy/install.sh` uses [uv](https://docs.astral.sh/uv/) when it is
+installed and plain `venv` + `pip` otherwise. `torch.compile` needs a C
+compiler and the Python headers (`gcc` and `python3.12-dev` on Debian
+and Ubuntu).
+
+### In Docker
+
+```bash
+docker build -t qwen3-tts-server:streaming .
+
+# the models, once (the hf CLI is in the image)
+mkdir -p models voices
+for m in Qwen3-TTS-12Hz-1.7B-VoiceDesign Qwen3-TTS-12Hz-1.7B-Base; do
+  docker run --rm -v "$PWD/models:/app/models" qwen3-tts-server:streaming \
+    hf download "Qwen/$m" --local-dir "/app/models/$m"
+done
+
+docker run -d --name qwen3-tts --runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all \
+  -p 127.0.0.1:8002:8002 \
+  -v "$PWD/models:/app/models:ro" -v "$PWD/voices:/app/voices" -v qwen3-tts-cache:/app/cache \
+  --restart unless-stopped qwen3-tts-server:streaming
+
+docker logs -f qwen3-tts                    # wait for "Ready"
+docker exec qwen3-tts python3 scripts/smoke.py
+```
+
+The image uses the RTX 5090 settings. For the Spark settings add
+`-e TTS_ENV=/app/deploy/tts.env.dgx-spark`. Any `QWEN_TTS_*` variable
+passed with `-e` overrides the settings file. The base image is Debian
+trixie, pinned by digest.
+
+The image was built and tested on x86_64. The base image and the pinned
+wheels exist for arm64 as well, but we have not built it there: on the
+Spark we ran the server from a Python environment.
+
+### Start time
+
+The first start compiles the decode step and fills the cache folder.
+On the RTX 5090 that took about four minutes. During the compile the
+log shows `No valid triton configs` and `out of resource` lines: the
+compiler is trying kernel variants, and they are not failures. Later
+starts reuse the cache: 30 to 70 s on the RTX 5090, most of it model
+loading and warm-up. The server opens its port only after warm-up, so
+until then connections are refused.
+
+Once the models are on disk the server needs no network. It was tested
+with `HF_HUB_OFFLINE=1`.
+
+## Voice library
+
+A voice is two files in the voices folder (`./voices`, or `/app/voices`
+in the container):
+
+```
+voices/narrator.wav    reference clip
+voices/narrator.txt    its transcript
+```
+
+Use the file name without the extension as `voice` with
+`model: qwen3-tts-clone`. At start the server encodes every voice that
+has a transcript, so the first request for a voice is as fast as any
+other. Our reference clips are 28 to 42 s long.
+
+## API reference
 
 ### Endpoints
 
-| endpoint                 | what it does                                                       |
-| ------------------------ | ------------------------------------------------------------------ |
-| `GET /health`            | liveness + backend/model/clone state (see below)                   |
-| `GET /v1/models`         | **two** served models: `qwen3-tts` (VoiceDesign) and `qwen3-tts-clone` (1.7B-Base voice clone) |
-| `GET /v1/audio/voices`   | the pre-cloned voice library (operator-managed, mounted at `/voices`) |
-| `POST /v1/audio/speech`  | OpenAI body + Qwen3 extensions; returns audio bytes or a chunked stream |
+| Endpoint | What it does |
+| --- | --- |
+| `GET /health` | readiness, load and settings |
+| `GET /v1/models` | the loaded models: `qwen3-tts`, `qwen3-tts-clone` |
+| `GET /v1/audio/voices` | the voice library |
+| `POST /v1/audio/speech` | OpenAI body plus Qwen3 fields; returns audio as it is generated |
 
 ### `GET /health`
 
 ```json
 {
   "status": "ok",
-  "model_loaded": true,
-  "voice_design_model": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+  "ready": true,
   "backend": "faster-qwen3-tts",
+  "streaming": true,
+  "chunk_size": 8,
+  "chunk_schedule": [2, 4, 8],
+  "sample_rate": 24000,
+  "design_loaded": true,
   "clone_loaded": true,
-  "clone_model": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
-  "clone_backend": "faster-qwen3-tts",
-  "voice_library": "/voices",
-  "sample_rate": 24000
+  "custom_loaded": false,
+  "voices_dir": "/app/voices",
+  "voice_count": 13,
+  "busy": 0,
+  "queued": 0,
+  "wedged": false,
+  "lock_mode": "per-model",
+  "runaway_guard": {"version": "2.3", "cap_basis": "estimated_spoken_chars+3/break",
+                    "max_frames_per_char": 1.6, "max_frames_base": 35.0, "trailing_silence_s": 0.0,
+                    "silence_arm_frames_per_char": 1.1, "caps_fired": 0, "silence_stops": 0}
 }
 ```
 
-**Verification tip:** `curl http://<host>:8002/health` must show
-`"backend": "faster-qwen3-tts"` — if it doesn't, you're talking to the
-legacy v0.1 build (its health is just `{"status":"ok","model_loaded":true}`).
+`status` is `ok`, or `wedged` when a running request has made no
+progress for 45 s; `deploy/tts-watchdog.sh` restarts the service on
+that. `busy` and `queued` count requests that are generating and
+waiting.
 
 ### `GET /v1/audio/voices`
 
-Lists the pre-cloned voices (currently 11 on the reference deployment:
-`dali`, `dekker`, `einstein`, `hemingway`, `jobs`, `mcafee`, `mckenna`,
-`musk`, `neville`, `tesla`, `watts`). Each entry:
-
 ```json
-{"id": "einstein", "audio": "/voices/einstein.wav", "has_ref_text": true, "ref_text": "/voices/einstein.txt"}
+{"object": "list", "data": [{"id": "narrator", "path": "/voices/narrator.wav", "has_transcript": true}]}
 ```
 
-Use an `id` as the `voice` field with `model: qwen3-tts-clone` to speak
-in that voice without re-uploading reference audio.
+### `POST /v1/audio/speech`
 
-### `POST /v1/audio/speech` — request body (`SpeechRequest`)
+Only `input` is required.
 
-Only `input` is required. Validation errors return `422`.
+| Field | Type, default | Notes |
+| --- | --- | --- |
+| `input` | string, required | Text to speak. |
+| `model` | string, `qwen3-tts` | `qwen3-tts` (VoiceDesign) or `qwen3-tts-clone` (clone). `tts-1` is treated as `qwen3-tts`. |
+| `mode` | string | `voice_design` or `voice_clone`. Overrides the choice made from `model`. |
+| `voice` | string, `alloy` | Clone: a voice id from the library. VoiceDesign: used only when no description is given, as `Speak naturally as voice '<voice>'.`, so a description sent here still reaches the model. |
+| `instructions` | string | VoiceDesign: the voice description. Aliases: `instruct`, `prompt`. |
+| `ref_audio` | string | Clone from this clip instead of a library voice: a `/voices/<file>` path, a path on the server, or a `data:` URL with base64 audio. |
+| `ref_text` | string | Transcript of `ref_audio`. Defaults to the `.txt` beside the clip. |
+| `response_format` | string, `wav` | `wav`, `pcm` (raw s16le mono, the format to use for live playback) or `flac`. Anything else is refused with `400`. |
+| `stream` | bool, `false` | Marks the request as live, see [Scheduling](#scheduling). `wav` and `pcm` bodies are sent as they are generated either way. |
+| `language` | string | A full name such as `English` or `Chinese`. Default: the server's `QWEN_TTS_LANGUAGE` (`English`). |
+| `max_new_tokens` | int | Upper bound on codec frames (12.5 per second of audio). The server also applies its own cap, see [Runaway guard](#runaway-guard). |
+| `temperature`, `top_k`, `top_p`, `do_sample` | | Clone sampling. Defaults come from the settings (`0.5`, `30`, `0.9`, on in our profiles). VoiceDesign uses fixed sampling (0.9, 50, 1.0) and ignores these. |
+| `xvec_only` | bool, `false` | Clone from the speaker embedding only. |
+| `append_silence` | bool, `true` | Append silence to the clone prompt. |
+| `non_streaming_mode` | bool | How the text is fed to the model: all at once (`true`), or one token per step. Default `true`, except for a clone request with `stream` and `pcm`. It does not change how audio is delivered. |
+| `speed`, `seed` | | Accepted and ignored. |
 
-| field                | type / default       | notes                                                                 |
-| -------------------- | -------------------- | --------------------------------------------------------------------- |
-| `input`              | str, **required**    | Text to synthesize.                                                    |
-| `model`              | str, `qwen3-tts`     | `qwen3-tts` (VoiceDesign) or `qwen3-tts-clone` (voice clone).          |
-| `mode`               | str?                 | `voice_design` \| `voice_clone` (alternative to picking via `model`).  |
-| `voice`              | str?                 | Voice description (VoiceDesign), or a cloned-voice id from `/v1/audio/voices` (clone mode). |
-| `instructions`       | str?                 | VoiceDesign instruction text. Aliases: `instruct`, `prompt`.           |
-| `ref_audio`          | str?                 | Clone reference audio path or data URL. Aliases: `ref_audio_path`, `reference_audio`, `reference_audio_url`. |
-| `ref_text`           | str?                 | Transcript of the reference audio. Alias: `reference_text`.            |
-| `xvec_only`          | bool?                | Use speaker embedding only for cloning.                                |
-| `append_silence`     | bool?                | Append silence to the clone prompt.                                    |
-| `parity_mode`        | bool, `false`        | Forwarded to faster-qwen3-tts clone generation.                         |
-| `response_format`    | str, `wav`           | `wav` \| `flac` \| `mp3` \| `pcm` (pcm = raw s16le mono 24 kHz — the recommended streaming format). |
-| `language`           | str?                 | Language hint as a **full name**: `English`, `Chinese`, `Auto`, … (the legacy short codes `zh`/`en`/… are a v0.1-ism). |
-| `stream`             | bool, `false`        | Stream PCM/WAV chunks as they are generated.                            |
-| `chunk_size`         | int?                 | Streaming codec frames per audio chunk.                                 |
-| `non_streaming_mode` | bool?                | Forwarded to Qwen3 generation.                                          |
-| `speed`              | float, `1.0`         | **Accepted for OpenAI compatibility; currently ignored.**               |
-| `max_new_tokens`     | int 1–8192, `2048`   | Sampling knob.                                                          |
-| `min_new_tokens`     | int 0–256, `2`       | Sampling knob.                                                          |
-| `temperature`        | float 0–2, `0.9`     | Sampling knob.                                                          |
-| `top_k`              | int 0–1000, `50`     | Sampling knob.                                                          |
-| `top_p`              | float 0–1, `1.0`     | Sampling knob.                                                          |
-| `repetition_penalty` | float 0.1–5, `1.05`  | Sampling knob.                                                          |
+A request with `ref_audio` and `model: qwen3-tts` is treated as a clone.
 
-### Response headers
+### Responses
 
-| header                | value                                              |
-| --------------------- | -------------------------------------------------- |
-| `content-type`        | `audio/wav` (or per `response_format`)             |
-| `transfer-encoding`   | `chunked` when streaming                           |
-| `x-audio-sample-rate` | `24000` — read this instead of hardcoding          |
-| `x-qwen-tts-mode`     | echo of the resolved mode, e.g. `voice_design`     |
+| Format | Body |
+| --- | --- |
+| `pcm` | raw s16le mono at 24 kHz, sent chunk by chunk |
+| `wav` | a WAV header with an open length, then the same chunks |
+| `flac` | one complete file after generation ends |
+
+The sample rate is in `/health` (`sample_rate`) and in the WAV header.
+The server sends no custom response headers.
+
+Errors arrive before any audio: `400` for empty text or an unsupported
+format, `404` for an unknown voice or reference clip, `503` when the
+model for that mode is not loaded.
 
 ### Authentication
 
-Clients send a bearer token:
-
-```
-Authorization: Bearer <YOUR_API_KEY>
-```
-
-The key is **operator-configured** on the deployment (e.g.
-matrix-voip-agent passes it via `VOXTRAL_API_KEY`). Note that
-enforcement depends on the deployment — **never bind port 8002 to a
-public interface without an auth proxy in front.**
+There is none. The server does not read the `Authorization` header, so a
+client may send any key. `deploy/run-tts.sh` binds to `127.0.0.1` for
+that reason. To serve other machines, set `TTS_HOST` and limit who can
+reach the port with a firewall or put a proxy with authentication in
+front. Never expose the port to the internet.
 
 ## Streaming
 
-Set `"stream": true`. The server starts sending audio chunks while the
-GPU is still generating (first chunk ~0.4 s). With
-`"response_format": "pcm"` the chunks are raw s16le mono 24 kHz —
-pipeable straight into playback.
-
-### curl (note `-N` to disable buffering)
+`"response_format": "pcm"` with `"stream": true` gives raw audio that
+can be piped straight into playback.
 
 ```bash
-curl -N -X POST http://<host>:8002/v1/audio/speech \
+curl -N -X POST http://127.0.0.1:8002/v1/audio/speech \
   -H 'Content-Type: application/json' \
-  -H 'Authorization: Bearer <YOUR_API_KEY>' \
   -d '{
     "input": "Streaming means playback starts before generation finishes.",
-    "voice": "A bright, expressive female voice with natural pacing.",
+    "instructions": "A bright, expressive female voice with natural pacing.",
     "response_format": "pcm",
     "stream": true
   }' | pw-play --rate 24000 --format s16 --channels 1 -
 ```
 
-(`aplay -r 24000 -f S16_LE -c 1` works equally well.)
-
-### Python (chunked read)
+(`aplay -r 24000 -f S16_LE -c 1` works as well.)
 
 ```python
 import requests
 
 with requests.post(
-    "http://<host>:8002/v1/audio/speech",
-    headers={"Authorization": "Bearer <YOUR_API_KEY>"},
+    "http://127.0.0.1:8002/v1/audio/speech",
     json={
         "input": "Streaming means playback starts before generation finishes.",
-        "voice": "A bright, expressive female voice with natural pacing.",
+        "instructions": "A bright, expressive female voice with natural pacing.",
         "response_format": "pcm",
         "stream": True,
     },
     stream=True,
 ) as r:
     r.raise_for_status()
-    rate = int(r.headers.get("x-audio-sample-rate", 24000))
     for chunk in r.iter_content(chunk_size=4096):
-        play(chunk, rate)  # feed your audio sink as chunks arrive
+        play(chunk, 24000)  # feed your audio sink as chunks arrive
 ```
+
+When the client disconnects, generation stops and the GPU is free for
+the next request. A voice agent uses this for barge-in.
 
 ## Voice design
 
-With `model: qwen3-tts` (default), `voice` / `instructions` is a
-free-form natural-language description of the voice you want, applied
-per request:
+With `model: qwen3-tts`, `instructions` is a free description of the
+voice, applied per request:
 
 - `"A neutral, friendly adult voice with clear pronunciation, moderate pace, and natural intonation."`
 - `"An elderly British man, gravelly and warm, slow and deliberate."`
 - `"A cheerful young woman with a slight French accent, energetic pacing."`
-- `"A robotic monotone, even cadence, no emotional inflection."`
 
 ## Voice clone
 
-v0.3.0 loads **VoiceDesign and Base simultaneously** — no redeploy
-needed to clone. Either:
-
 ```bash
-# 1. zero-shot clone from a reference sample
-curl -X POST http://<host>:8002/v1/audio/speech \
+# a voice from the library
+curl -X POST http://127.0.0.1:8002/v1/audio/speech \
   -H 'Content-Type: application/json' \
-  -H 'Authorization: Bearer <YOUR_API_KEY>' \
+  -d '{"model":"qwen3-tts-clone","input":"Hello from the library.","voice":"narrator"}' \
+  --output clone.wav
+
+# or a reference clip sent with the request
+curl -X POST http://127.0.0.1:8002/v1/audio/speech \
+  -H 'Content-Type: application/json' \
   -d '{
     "model": "qwen3-tts-clone",
     "input": "This sentence is spoken in the cloned voice.",
-    "ref_audio": "/voices/einstein.wav",
-    "ref_text": "Transcript of the reference sample."
+    "ref_audio": "/voices/narrator.wav",
+    "ref_text": "Transcript of the reference clip."
   }' --output clone.wav
-
-# 2. or pick a pre-cloned voice from the library
-curl -X POST http://<host>:8002/v1/audio/speech \
-  -H 'Content-Type: application/json' \
-  -H 'Authorization: Bearer <YOUR_API_KEY>' \
-  -d '{"model":"qwen3-tts-clone","input":"Hello from the library.","voice":"einstein"}' \
-  --output clone.wav
 ```
 
-Extra clone knobs: `xvec_only`, `append_silence`, `parity_mode` (see
-the request table above).
+Clone voices are erratic on very short text: a bare "Hmm." came out
+between 0.4 and 3.8 s long in our tests. A voice agent that needs short
+fillers should synthesize them once, check them and replay them.
 
 ## OpenAI SDK
 
 ```python
 from openai import OpenAI
-client = OpenAI(base_url="http://<host>:8002/v1", api_key="<YOUR_API_KEY>")
-resp = client.audio.speech.create(
+
+client = OpenAI(base_url="http://127.0.0.1:8002/v1", api_key="unused")
+with client.audio.speech.with_streaming_response.create(
     model="qwen3-tts",
     input="The quick brown fox jumps over the lazy dog.",
-    voice="A bright, expressive female voice with clear pronunciation.",
-    response_format="wav",
-)
-resp.stream_to_file("speech.wav")
+    voice="alloy",
+    instructions="A bright, expressive female voice with clear pronunciation.",
+    response_format="wav",   # wav, pcm or flac; mp3 is not supported
+) as resp:
+    resp.stream_to_file("speech.wav")
 ```
+
+## Settings
+
+Settings are environment variables, read from the file `TTS_ENV` points
+at. Each has a command-line flag of the same meaning
+(`python server.py --help`). Two profiles are in `deploy/`:
+`tts.env.rtx5090` and `tts.env.dgx-spark`.
+
+| Variable | Default | RTX 5090 | DGX Spark | Meaning |
+| --- | --- | --- | --- | --- |
+| `QWEN_TTS_CHUNK_SCHEDULE` | `8` | `2,4,8` | `4,6,8` | Codec frames per streamed chunk; the last value repeats. A small first chunk gives earlier first audio. |
+| `QWEN_TTS_COMPILE` | `none` | `max-autotune-no-cudagraphs` | same | `torch.compile` mode for the decode step and the predictor loop, applied before CUDA-graph capture. |
+| `QWEN_TTS_LOCK` | `global` | `per-model` | `global` | `global`: one generation at a time. `per-model`: a designed and a cloned voice generate at once, each on its own CUDA stream. |
+| `QWEN_TTS_CLONE_REPLICAS`, `QWEN_TTS_DESIGN_REPLICAS` | `1` | `1` | `1` | Copies of a model. Two clone copies let two cloned voices speak at once, for about 4.4 GB more. Needs `per-model`. |
+| `QWEN_TTS_CLONE_REF_CTX` | `25` | `25` | `25` | Reference frames used as acoustic context for the first clone chunks. `0` uses the whole clip, which stalls playback with long clips. |
+| `QWEN_TTS_MAX_SEQ_LEN` | `2048` | `2048` | `2048` | Static KV cache length. |
+| `QWEN_TTS_DECODE_LOOP` | `synclight` | `synclight` | `synclight` | Frame loop. `synclight` syncs with the GPU once per chunk; `upstream` is the engine's own loop. |
+| `QWEN_TTS_LIVE_MAX_CHARS` | `300` | `300` | `300` | Requests up to this length count as live even without `stream`. |
+| `QWEN_TTS_CLONE_TEMPERATURE`, `_TOP_K`, `_TOP_P`, `_DO_SAMPLE` | `0.5`, `20`, `0.9`, `1` | `0.5`, `30`, `0.9`, `1` | same | Clone sampling when the request sets none. |
+| `QWEN_TTS_MAX_FRAMES_PER_CHAR`, `QWEN_TTS_MAX_FRAMES_BASE` | `1.6`, `35` | same | same | Runaway guard, see below. `0` turns the cap off. |
+| `QWEN_TTS_TRAILING_SILENCE_S` | `2.0` | `0` | `0` | Stop after this much trailing near-silence. Off in both profiles, see below. |
+| `QWEN_TTS_EXIT_ON_CUDA_ERROR` | `0` | `1` | unset | Exit on a CUDA error so the service manager restarts the server. |
+| `QWEN_TTS_GRAPH_DECODE_MAX` | `0` | `0` | `0` | CUDA-graph the codec decoder for windows up to this many frames. Bit-exact, but no gain in our tests. |
+| `QWEN_TTS_LANGUAGE` | `English` | | | Language when a request names none. |
+| `QWEN_TTS_VOICES_DIR`, `QWEN_TTS_DESIGN_MODEL`, `QWEN_TTS_CLONE_MODEL` | `voices`, `models/...` | | | Folders. `deploy/run-tts.sh` sets them from `TTS_VOICES_DIR` and `TTS_MODELS_DIR`. Models are local folders, not Hub ids. |
+
+On the RTX 5090 the server holds 9.8 GB of GPU memory with both models
+loaded. What we tried and rejected on that card, with the numbers, is in
+the [realtime voice page](https://github.com/AEON-7/matrix-voip-agent/blob/main/docs/REALTIME-VOICE.md#what-the-tts-benchmark-showed).
+
+### Scheduling
+
+Requests wait in a first-in, first-out queue with two classes. Live
+requests (`stream: true`, or text up to `QWEN_TTS_LIVE_MAX_CHARS`) go
+ahead of long non-streaming jobs. A request whose client has gone away
+leaves the queue.
+
+### Runaway guard
+
+Now and then the model does not stop at the end of the text and keeps
+producing sound. One 113-character line ran for 27 s. The server
+therefore caps the frames of every request:
+
+```
+cap = ceil(1.6 × estimated spoken length + 35)
+```
+
+Normal speech needs 0.75 to 0.95 frames per character. The estimate is
+the character count, raised for text that is spoken longer than it is
+written: digits, symbols such as `$` and `%`, acronyms, hex strings,
+emoji, laughter, and three more per sentence break. The log has a
+`runaway cap fired` line each time, and `/health` counts them.
+
+The second guard, stopping on trailing silence, is off in both
+profiles. In production it cut 2 of 57 clone requests short, and one
+clone paused for 2.16 s and then went on speaking, which a silence rule
+cannot tell from a runaway. The cap bounds every runaway on its own.
+
+## Running as a service
+
+`deploy/qwen3-tts.service` is a systemd user unit that starts
+`deploy/run-tts.sh` and restarts it on exit.
+`deploy/qwen3-tts-watchdog.timer` runs `deploy/tts-watchdog.sh` every
+two minutes, which restarts the unit when `/health` does not answer or
+reports `wedged`.
+
+On a host that shares memory with a large LLM, such as the DGX Spark,
+start the LLM first and let TTS load only when enough memory is free.
+Ours waited for 25 GB available before loading.
+
+## What the server changes at start
+
+- If `/voices` does not exist and the process may create it, it becomes
+  a link to the voices folder.
+- If the installed `qwen_tts` package reads `config.rope_theta` without
+  a fallback, the server patches that one line in the installed file
+  before it loads the package. Without the patch the codec fails to
+  load with current `transformers`.
 
 ## Wire it into a Matrix voice agent
 
@@ -272,123 +407,32 @@ resp.stream_to_file("speech.wav")
                             +--------------------+           +------------+
 ```
 
-Pair this server with
-[**matrix-voip-agent**](https://github.com/AEON-7/matrix-voip-agent) — a
-headless WebRTC bridge that auto-answers Matrix VoIP calls and pipes
-audio to/from the AI sidecars. With streaming enabled the agent starts
-speaking ~1.0 s into the turn.
-
-QuickStart on the matrix-voip-agent host (these are the env names the
-agent actually reads — see its
-[README env table](https://github.com/AEON-7/matrix-voip-agent#configuration)
-and [AGENTS.md](https://github.com/AEON-7/matrix-voip-agent/blob/main/AGENTS.md)):
+[**matrix-voip-agent**](https://github.com/AEON-7/matrix-voip-agent) is a
+headless WebRTC bridge that answers Matrix calls and pipes audio to and
+from these servers. In its `.env`:
 
 ```bash
-# .env
 VOXTRAL_ENABLED=true
-VOXTRAL_BASE_URL=http://${SPARK_HOST}:8002/v1
-VOXTRAL_MODEL=qwen3-tts            # qwen3-tts-clone for clone mode
+VOXTRAL_BASE_URL=http://${TTS_HOST}:8002/v1
+VOXTRAL_MODEL=qwen3-tts            # qwen3-tts-clone for a library voice
 VOXTRAL_VOICE_DESCRIPTION="A warm, expressive adult voice with natural cadence."
-VOXTRAL_STREAMING=true             # recommended: first audio ~0.4 s
-VOXTRAL_API_KEY=<YOUR_API_KEY>
+VOXTRAL_STREAMING=true
 ```
 
-Full integration walkthrough — streaming PCM wiring, audio format
-constraints, ASR pairing — is in
+With the agent's stream response mode and this server on an RTX 5090,
+first words on a real call came after 0.9 to 1.9 s. The full
+walkthrough is in
 [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
 
-## Deploying the v0.3.0 streaming build
+## Recommended pairing
 
-Until the v0.3.0 source lands in this repo, the deployed-equivalent
-stack is the upstream packaging:
+| Service | Repo | Purpose |
+| --- | --- | --- |
+| LLM main | [aeon-7/Qwen3.6-27B-AEON-Ultimate-Uncensored-DFlash](https://github.com/AEON-7/Qwen3.6-27B-AEON-Ultimate-Uncensored-DFlash) | reasoning and chat |
+| ASR | [aeon-7/qwen3-asr-server](https://github.com/AEON-7/qwen3-asr-server) | speech to text |
+| **TTS** (this repo) | the streaming server | text to speech |
 
-```bash
-# DGX Spark packaging of the faster-qwen3-tts streaming engine
-# (see github.com/mARTin-B78/dgx-spark-faster-qwen3-tts for full docs)
-docker pull martinb78/faster-qwen3-tts-dgx-spark:latest-streaming
-```
-
-Mount your voice library at `/voices` (each voice = `<id>.wav` +
-`<id>.txt` transcript) to populate `GET /v1/audio/voices`. The engine
-serves stock
-[Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign)
-and
-[Qwen/Qwen3-TTS-12Hz-1.7B-Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base)
-weights.
-
-> Note: `ghcr.io/aeon-7/qwen3-tts-server:latest` (and `:v1.0.0`) is
-> still the **v0.1.0 non-streaming build** (built 2026-05-02). It will
-> be rebuilt when the v0.3.0 source is published here.
-
-## Legacy v0.1 build (non-streaming, qwen-tts SDK)
-
-<details>
-<summary>The code currently in this repo. Click to expand.</summary>
-
-A thin FastAPI wrapper around the `qwen-tts` Python SDK: loads
-Qwen3-TTS-12Hz-1.7B-VoiceDesign on CUDA in bf16 with flash-attn 2
-(auto-falls back to SDPA / eager), VoiceDesign only, full-synthesis
-responses (no streaming, no clone mode, no `/v1/audio/voices`).
-Measured on Spark: RTF ~1.30× hot path (1480 ms for a 1.92 s clip);
-~32× faster than the same model on CPU/fp32.
-
-### Docker Compose
-
-```bash
-docker network create aeon-stack         # one-time
-git clone https://github.com/AEON-7/qwen3-tts-server
-cd qwen3-tts-server
-docker compose up -d
-
-# verify (legacy health shape)
-curl http://localhost:8002/health
-# {"status":"ok","model_loaded":true}
-```
-
-### Or the deploy script (interactive variant picker)
-
-```bash
-bash deploy/deploy-tts.sh                # pick a Qwen3-TTS variant
-# or non-interactive with the validated default:
-QWEN_TTS_MODEL=Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign bash deploy/deploy-tts.sh
-```
-
-### Server-side env (read by the v0.1 `server.py` only)
-
-| var                       | default                                              | meaning                                                       |
-| ------------------------- | ---------------------------------------------------- | ------------------------------------------------------------- |
-| `QWEN_TTS_MODEL`          | `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign`               | HF repo id of the TTS model. See [docs/MODELS.md](docs/MODELS.md). |
-| `QWEN_TTS_TOKENIZER`      | `Qwen/Qwen3-TTS-Tokenizer-12Hz`                      | HF repo id of the codec tokenizer (shared by all variants).   |
-| `QWEN_TTS_DEFAULT_VOICE`  | `"A neutral, friendly adult voice ..."`              | `instruct` description used when a request omits `voice`.     |
-| `QWEN_TTS_ATTN_IMPL`      | auto: `flash_attention_2` else `sdpa`                | force one of `flash_attention_2` / `sdpa` / `eager`.          |
-
-### Container env (deploy-side)
-
-| var          | default                                              | meaning                                                            |
-| ------------ | ---------------------------------------------------- | ------------------------------------------------------------------ |
-| `IMAGE`      | `ghcr.io/aeon-7/qwen3-tts-server:latest`             | Image to pull.                                                     |
-| `PORT`       | `8002`                                               | Host port to bind.                                                 |
-| `NETWORK`    | `aeon-stack`                                         | Docker bridge (auto-created). Join your other sidecars here.       |
-| `HF_CACHE`   | `${HOME}/.cache/huggingface`                         | Bind-mounted into the container.                                   |
-| `HF_TOKEN`   | (unset)                                              | Forwarded if set. Needed only for gated HF repos.                  |
-| `CONTAINER`  | `qwen3-tts`                                          | Container name.                                                    |
-
-</details>
-
-## Recommended pairing — full voice-AI stack
-
-Designed to slot in next to two other sidecars on the same Docker bridge,
-making a complete LLM + ASR + TTS stack on a single host:
-
-| sidecar             | repo                                                                                                       | purpose             |
-| ------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------- |
-| LLM main            | [aeon-7/Qwen3.6-27B-AEON-Ultimate-Uncensored-DFlash](https://github.com/AEON-7/Qwen3.6-27B-AEON-Ultimate-Uncensored-DFlash) | reasoning / chat    |
-| ASR                 | [aeon-7/qwen3-asr-server](https://github.com/AEON-7/qwen3-asr-server)                                      | speech → text       |
-| **TTS** (this repo) | v0.3.0 streaming build (see [Deploying](#deploying-the-v030-streaming-build))                              | text → speech       |
-
-With streaming TTS the voice agent starts speaking **~1.0 s** into a
-turn; a fully-synthesized (non-streaming) end-to-end voice turn is
-**~2.1 s** on Spark. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Support the work
 
@@ -404,26 +448,25 @@ Milestones unlock bigger work: reaching **500 paid supporters** will fund fine-t
 
 ## Credits
 
-- [**andimarafioti/faster-qwen3-tts**](https://github.com/andimarafioti/faster-qwen3-tts)
-  — the CUDA-graph streaming engine v0.3.0 runs on.
-- [**mARTin-B78/dgx-spark-faster-qwen3-tts**](https://github.com/mARTin-B78/dgx-spark-faster-qwen3-tts)
-  — DGX Spark Docker packaging of that engine
-  (`martinb78/faster-qwen3-tts-dgx-spark:latest-streaming`).
-- [**Qwen3-TTS**](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign)
-  — stock model weights
+- [**andimarafioti/faster-qwen3-tts**](https://github.com/andimarafioti/faster-qwen3-tts):
+  the CUDA-graph streaming engine this server runs on.
+- [**mARTin-B78/dgx-spark-faster-qwen3-tts**](https://github.com/mARTin-B78/dgx-spark-faster-qwen3-tts):
+  DGX Spark packaging of that engine.
+- [**Qwen3-TTS**](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign):
+  the model weights
   ([VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign),
   [Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base)).
 
 ## Documentation index
 
-- [docs/MODELS.md](docs/MODELS.md) — Qwen3-TTS variants and when to pick each
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — recommended full-stack
-  topology with vLLM main, qwen3-asr-server, Matrix, OpenClaw
-- [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) — wiring guides for Matrix
-  voice calls, OpenAI SDK, OpenWebUI, Home Assistant, custom clients
-- [agents.md](agents.md) — agent-readable bring-up runbook
+- [docs/MODELS.md](docs/MODELS.md): the Qwen3-TTS variants
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): full-stack topology with an LLM, ASR and Matrix
+- [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md): Matrix voice calls, OpenAI SDK, OpenWebUI, Home Assistant, raw HTTP
+- [agents.md](agents.md): bring-up runbook for an AI agent
+- [legacy/README.md](legacy/README.md): the v0.1 build
 
 ## License
 
-Apache-2.0. Underlying model weights are released under the
-[Qwen license](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign).
+Apache-2.0. The model weights are published by Qwen, also under
+Apache-2.0; see the
+[model card](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign).
