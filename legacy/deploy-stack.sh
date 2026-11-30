@@ -13,8 +13,8 @@
 #     https://github.com/AEON-7/Qwen3.6-27B-AEON-Ultimate-Uncensored-DFlash
 #
 # Usage:
-#   bash deploy/deploy-stack.sh           # interactive: pick TTS variant
-#   bash deploy/deploy-stack.sh --yes     # non-interactive, defaults
+#   bash legacy/deploy-stack.sh           # interactive: pick TTS variant
+#   bash legacy/deploy-stack.sh --yes     # non-interactive, defaults
 set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 
@@ -58,6 +58,6 @@ docker run -d --name qwen36-aeon-xs \
     --enable-auto-tool-choice --tool-call-parser qwen3_coder \
     --reasoning-parser qwen3 --trust-remote-code
 
-(Full pairing rationale + tuning: docs/ARCHITECTURE.md)
+(Full pairing rationale + tuning: ../docs/ARCHITECTURE.md)
 
 EOF

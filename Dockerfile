@@ -1,45 +1,31 @@
-# Thin TTS sidecar — reuses the v3 vLLM image's Python/torch/audio stack
-# (aarch64-native, has librosa/soundfile already). Adds qwen-tts + FastAPI.
-FROM ghcr.io/aeon-7/vllm-aeon-ultimate-dflash:qwen36-v3
+# Streaming Qwen3-TTS server on the faster-qwen3-tts engine.
+# Debian trixie, Python 3.12. The CUDA libraries come with the torch wheels (cu128); the host needs the
+# NVIDIA container runtime. The base image digest is a multi-arch index (amd64 and arm64).
+#   docker build -t qwen3-tts-server:streaming .
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
-# qwen-tts depends on `sox` system binary for some audio I/O paths
-RUN apt-get update && apt-get install -y --no-install-recommends sox libsox-fmt-all \
+# torch.compile builds small C sources at first start: it needs a compiler and Python.h (in this base image)
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gcc g++ libc6-dev \
  && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir --break-system-packages \
-      "qwen-tts" \
-      "fastapi>=0.110" \
-      "uvicorn[standard]>=0.27" \
-      "pydantic>=2.5"
-
-# flash-attn for max throughput. The qwen-asr README explicitly recommends this
-# install style ("--no-build-isolation"). We don't need to compile from source if
-# a prebuilt wheel matches our torch+cuda+arch combo; pip will fall back to source
-# build if it doesn't (slow first build, ~10-15 min on Spark, baked into image).
-# Cap MAX_JOBS to keep memory pressure down on Spark's unified RAM during the
-# native build; 4 is conservative for a 20-core ARM with 128GB but keeps the
-# build stable.
-# NOTE: Kept above the vllm[audio] line so this expensive layer stays cached
-# across small dep tweaks below.
-ENV MAX_JOBS=4 \
-    FLASH_ATTN_CUDA_ARCHS=120
-RUN pip install --no-cache-dir --break-system-packages --no-build-isolation \
-      "flash-attn>=2.7" \
- || (echo "flash-attn install failed; will fall back to sdpa at runtime" && true)
-
-# vLLM's audio decode path needs `av` (PyAV) as the container-format fallback
-# (M4A / WebM / MP4 / odd WAVs that soundfile can't sniff from a BytesIO).
-# `soundfile` itself is already pulled in transitively by qwen-tts above.
-#
-# We install `av` ALONE with --no-deps because the full `vllm[audio]` extra
-# re-resolves vLLM's core deps and downgrades flashinfer + apache-tvm-ffi,
-# which silently regresses TTS inference latency by ~5x. PyAV is the only
-# missing piece — soundfile is already there.
-RUN pip install --no-cache-dir --break-system-packages --no-deps "av>=12"
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONUNBUFFERED=1
 
 WORKDIR /app
-COPY server.py /app/server.py
+COPY requirements.txt ./
+RUN pip install -r requirements.txt
 
-ENV PYTHONUNBUFFERED=1
+COPY server.py ./
+COPY deploy/run-tts.sh deploy/tts.env.rtx5090 deploy/tts.env.dgx-spark ./deploy/
+COPY scripts/smoke.py ./scripts/
+
+# Models, voices and the compile cache are mounted: /app/models, /app/voices, /app/cache
+ENV TTS_PYTHON=python3 \
+    TTS_HOST=0.0.0.0 \
+    TTS_ENV=/app/deploy/tts.env.rtx5090 \
+    HF_HOME=/app/cache/hf
+
 EXPOSE 8002
-CMD ["python3", "server.py"]
+CMD ["bash", "deploy/run-tts.sh"]

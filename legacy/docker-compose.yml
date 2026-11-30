@@ -2,9 +2,9 @@
 #
 # NOTE: this compose file builds the LEGACY v0.1 image (non-streaming
 # qwen-tts SDK, bf16 + flash-attn 2, VoiceDesign only). The deployed
-# v0.3.0 streaming build (faster-qwen3-tts engine, VoiceDesign +
+# streaming build (faster-qwen3-tts engine, VoiceDesign +
 # VoiceClone, first audio ~0.4 s, ~1.7x realtime) is documented in
-# README.md → "Deploying the v0.3.0 streaming build".
+# ../README.md.
 #
 # Designed to share a Docker bridge with a vLLM container so the LLM→TTS hop
 # stays on the local bridge (sub-ms loopback). To use:

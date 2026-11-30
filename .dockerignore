@@ -1,0 +1,9 @@
+.git
+venv
+models
+voices
+cache
+legacy
+docs
+*.md
+__pycache__

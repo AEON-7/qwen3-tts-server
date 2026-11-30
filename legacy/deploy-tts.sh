@@ -3,13 +3,13 @@
 # Qwen3-TTS variant of the user's choice on port 8002.
 #
 # NOTE: this deploys the LEGACY v0.1 image (non-streaming, qwen-tts SDK,
-# VoiceDesign only). For the v0.3.0 streaming build (faster-qwen3-tts
-# engine, VoiceDesign + VoiceClone) see README.md →
-# "Deploying the v0.3.0 streaming build".
+# VoiceDesign only). For the streaming build (faster-qwen3-tts
+# engine, VoiceDesign + VoiceClone) see ../README.md →
+# the streaming server in the repository root.
 #
 # Usage:
-#   bash deploy/deploy-tts.sh                  # interactive picker
-#   QWEN_TTS_MODEL=Qwen/... bash deploy/deploy-tts.sh   # non-interactive
+#   bash legacy/deploy-tts.sh                  # interactive picker
+#   QWEN_TTS_MODEL=Qwen/... bash legacy/deploy-tts.sh   # non-interactive
 #
 # Defaults:
 #   IMAGE        ghcr.io/aeon-7/qwen3-tts-server:latest

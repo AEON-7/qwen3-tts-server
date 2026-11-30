@@ -1,0 +1,6 @@
+[Unit]
+Description=Qwen3-TTS generation watchdog
+
+[Service]
+Type=oneshot
+ExecStart=%h/qwen3-tts-server/deploy/tts-watchdog.sh

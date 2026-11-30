@@ -1,0 +1,17 @@
+# systemd user unit. Assumes the repository is at ~/qwen3-tts-server; adjust both paths if not.
+#   cp deploy/qwen3-tts.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+#   systemctl --user start qwen3-tts          (add "enable" and `loginctl enable-linger` to start at boot)
+[Unit]
+Description=Qwen3-TTS streaming server (VoiceDesign + voice clone)
+
+[Service]
+Type=simple
+WorkingDirectory=%h/qwen3-tts-server
+ExecStart=%h/qwen3-tts-server/deploy/run-tts.sh
+Restart=always
+RestartSec=15
+TimeoutStopSec=30
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

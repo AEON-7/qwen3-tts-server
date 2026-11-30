@@ -2,6 +2,11 @@ __pycache__/
 *.pyc
 *.pyo
 .venv/
+venv/
+models/
+voices/
+cache/
+deploy/tts.env
 .env
 .env.*
 *.wav
