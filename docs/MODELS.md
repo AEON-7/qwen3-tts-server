@@ -23,6 +23,15 @@ The legacy v0.1 image is **officially validated** with:
 Other variants are supported but unbenchmarked on this image — they should
 "just work" because they share architecture with the validated one.
 
+## Qwen-Audio-3.1 is not among them
+
+Qwen-Audio-3.1 (September 2026: TTS, TTS-Next, ASR, ASR-Next, Realtime)
+is offered as a hosted API on Alibaba Cloud Model Studio. No weights
+are published on Hugging Face or ModelScope, and the QwenLM GitHub
+organisation has no repository for it (checked 30 November 2026), so it
+cannot be served locally. Qwen3-TTS, below, is the newest Qwen speech
+model with downloadable weights.
+
 ## Qwen3-TTS family
 
 All variants share the codec tokenizer **`Qwen/Qwen3-TTS-Tokenizer-12Hz`**

@@ -17,10 +17,23 @@ Two modes, served side by side from one process:
   server's library (`GET /v1/audio/voices`), or clone from a reference
   clip sent with the request.
 
-| Host | First audio | Speed against realtime | Measured |
+**Faster than realtime on both machines we run it on**, measured in
+November 2026 with [`scripts/bench.py`](scripts/bench.py):
+
+| Host | First audio | Speed against realtime | Two voices at once |
 | --- | --- | --- | --- |
-| RTX 5090 (32 GB), WSL2 | **85 to 97 ms** | **3.5× to 5.4×** | November 2026, this source |
-| GB10 (the DGX Spark's chip), Spark settings | 0.33 to 0.36 s | 1.6× to 1.7× | November 2026, this source, a short smoke test |
+| RTX 5090 (32 GB), WSL2 | **76 to 109 ms** | **3.5× to 5.6×** | 4.5× each |
+| NVIDIA DGX Spark | **0.33 to 0.34 s** | **1.4× to 1.75×** | 1.2× each (with `QWEN_TTS_LOCK=per-model`) |
+
+"Speed" is seconds of audio produced per second. The ranges are the
+medians over short, medium and long lines with a designed and a cloned
+voice; the full table and the conditions are under [Speed](#speed).
+
+Qwen3-TTS (January 2026) is the newest Qwen speech model with weights
+to download. Qwen-Audio-3.1 (September 2026) is a hosted API on Alibaba
+Cloud; no weights are published, so no local server can run it. We
+checked Hugging Face, ModelScope and the QwenLM GitHub organisation on
+30 November 2026.
 
 For the matching ASR server see
 [**qwen3-asr-server**](https://github.com/AEON-7/qwen3-asr-server). For
@@ -101,10 +114,10 @@ passed with `-e` overrides the settings file. The base image is Debian
 trixie, pinned by digest.
 
 The image is published for x86_64 and arm64. The x86_64 build was tested
-on an RTX 5090. The arm64 build was tested on a GB10 with the Spark settings
-(`-e TTS_ENV=/app/deploy/tts.env.dgx-spark`), beside an idle LLM: about
-11 GB of memory, first audio after about 0.33 s, 1.6× to 1.7× realtime,
-with a designed voice and a cloned one.
+on an RTX 5090. The arm64 build was tested on a DGX Spark with the Spark
+settings (`-e TTS_ENV=/app/deploy/tts.env.dgx-spark`), beside an idle
+LLM: about 11 GB of system memory, with a designed voice and a cloned
+one. Its figures are under [Speed](#speed).
 
 ### Start time
 
@@ -113,12 +126,72 @@ On the RTX 5090 that took about four minutes. During the compile the
 log shows `No valid triton configs` and `out of resource` lines: the
 compiler is trying kernel variants, and they are not failures. Later
 starts reuse the cache: 30 to 70 s on the RTX 5090, most of it model
-loading and warm-up. On a GB10 with the Spark settings the first start
-took 180 s and the next one 80 s. The server opens its port only after
-warm-up, so until then connections are refused.
+loading and warm-up. On a DGX Spark with the Spark settings the first
+start took about 180 s and later ones 70 to 80 s. The server opens its
+port only after warm-up, so until then connections are refused.
 
 Once the models are on disk the server needs no network. It was tested
 with `HF_HUB_OFFLINE=1`.
+
+## Speed
+
+Both machines make speech faster than it plays, so a streamed reply
+never runs dry, and the first audio arrives before a listener hears a
+pause.
+
+- **First audio**: time from sending the request to the first audio
+  byte.
+- **Speed**: seconds of audio produced per second of wall time, from
+  sending the request to the last byte. At 2× a ten-second line is
+  finished after five seconds.
+
+Each cell is the median of ten requests, with the lowest and highest in
+brackets.
+
+| Voice and line | Audio | RTX 5090: first audio | RTX 5090: speed | DGX Spark: first audio | DGX Spark: speed |
+| --- | --- | --- | --- | --- | --- |
+| Designed, short line | about 2 s | 99 ms (72 to 231) | 3.8× (2.9 to 4.8) | 330 ms (322 to 337) | 1.51× (1.44 to 1.59) |
+| Designed, medium line | about 5 s | 82 ms (72 to 222) | 4.7× (3.5 to 5.0) | 334 ms (328 to 473) | 1.66× (1.42 to 1.70) |
+| Designed, long line | about 24 s | 109 ms (75 to 215) | 5.6× (4.7 to 6.0) | 332 ms (327 to 333) | 1.75× (1.74 to 1.75) |
+| Cloned, short line | about 1.5 s | 78 ms (73 to 230) | 3.5× (2.0 to 4.1) | 336 ms (333 to 342) | 1.41× (1.33 to 1.45) |
+| Cloned, medium line | about 5 to 7 s | 76 ms (71 to 151) | 5.2× (4.6 to 5.6) | 337 ms (330 to 341) | 1.64× (1.58 to 1.66) |
+| Cloned, long line | about 20 to 25 s | 79 ms (71 to 274) | 5.3× (4.7 to 6.1) | 340 ms (334 to 344) | 1.74× (1.73 to 1.75) |
+
+Short lines run at a lower multiple than long ones because the fixed
+start-up cost is a larger share of them.
+
+A designed and a cloned voice requested at the same moment, the long
+line each:
+
+| Host and `QWEN_TTS_LOCK` | Designed voice | Cloned voice | Both together |
+| --- | --- | --- | --- |
+| RTX 5090, `per-model` | 181 ms to first audio, 4.5× | 154 ms, 4.6× | 8.4 s of audio per second |
+| DGX Spark, `per-model` | 478 ms, 1.26× | 482 ms, 1.18× | 2.3 s of audio per second |
+| DGX Spark, `global` (its profile) | 338 ms, 1.75× | waits for the first: 15 s to first audio | 1.75 s of audio per second |
+
+On the Spark both voices stay faster than realtime side by side with
+`per-model`. Its profile keeps `global` because there the server shares
+the GPU with a large LLM that is generating during a call, and the
+figure above was taken while that LLM was idle.
+
+How this was measured, on 30 November 2026:
+
+- **RTX 5090 (32 GB), WSL2**: the service as we run it, with
+  `deploy/tts.env.rtx5090`, sharing the card with a face-animation
+  server and an idle image tool (26.4 of 32.6 GB in use).
+- **NVIDIA DGX Spark (GB10, 128 GB unified memory)**: the published
+  arm64 image with `deploy/tts.env.dgx-spark`, beside a loaded but idle
+  55 GB LLM. The server held about 9 GB of GPU memory. With the LLM
+  generating at the same time the numbers will be lower; we did not
+  measure that with this build. An earlier revision measured about
+  0.4 s and 1.65× to 1.75× on a Spark in June 2026.
+- **The script** is [`scripts/bench.py`](scripts/bench.py), run on the
+  server's own host. One request per case runs first and is not
+  counted. The cloned voice is a library voice with a transcript.
+
+```bash
+python3 scripts/bench.py                    # add --json results.json to keep every single result
+```
 
 ## Voice library
 
@@ -468,6 +541,7 @@ Milestones unlock bigger work: reaching **500 paid supporters** will fund fine-t
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): full-stack topology with an LLM, ASR and Matrix
 - [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md): Matrix voice calls, OpenAI SDK, OpenWebUI, Home Assistant, raw HTTP
 - [agents.md](agents.md): bring-up runbook for an AI agent
+- [scripts/smoke.py](scripts/smoke.py), [scripts/bench.py](scripts/bench.py): the check after a start, and the speed benchmark
 - [legacy/README.md](legacy/README.md): the v0.1 build
 
 ## License

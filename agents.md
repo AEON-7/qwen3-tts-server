@@ -115,6 +115,9 @@ WAV and as streamed PCM with time to first audio, a cloned voice when
 the library has one, and two error replies. It exits non-zero when a
 check fails.
 
+For speed figures run `python3 scripts/bench.py` (a few minutes of GPU
+work; README, "Speed", has our numbers to compare with).
+
 ## Adding a voice
 
 Put `<id>.wav` and `<id>.txt` (the transcript of the clip) into the

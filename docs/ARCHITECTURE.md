@@ -122,10 +122,11 @@ docker run -d --name qwen3-tts \
 host can reach it. The server has no authentication: limit the port to
 that host with a firewall.
 
-The arm64 build was tested on a GB10 with the Spark settings
+The arm64 build was tested on a DGX Spark with the Spark settings
 (`-e TTS_ENV=/app/deploy/tts.env.dgx-spark`), beside an idle LLM: about
-11 GB of memory, first audio after about 0.33 s, 1.6× to 1.7× realtime,
-with a designed voice and a cloned one.
+11 GB of system memory, first audio after about 0.33 s, 1.4× to 1.75×
+realtime, with a designed voice and a cloned one. The full table is in
+the [README](../README.md#speed).
 
 ([`legacy/deploy-stack.sh`](../legacy/deploy-stack.sh) is an interactive
 one-shot for the legacy v0.1 image that also lays out the ASR and LLM
