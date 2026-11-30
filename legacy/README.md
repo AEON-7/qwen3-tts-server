@@ -5,7 +5,7 @@ before the first byte, no streaming, no voice clone, no voice library. It is wha
 `ghcr.io/aeon-7/qwen3-tts-server:latest` (and `:v1.0.0`, built 2026-05-02) contains.
 
 It is kept here so that image can still be rebuilt. For new deployments use the streaming server in the
-repository root.
+repository root, or its image `ghcr.io/aeon-7/qwen3-tts-server:streaming`.
 
 ```bash
 # run the published image

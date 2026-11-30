@@ -61,7 +61,7 @@ over the LAN.
 | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ---- |
 | LLM main — [Qwen3.6-27B AEON Ultimate MTP-XS](https://github.com/AEON-7/Qwen3.6-27B-AEON-Ultimate-Uncensored-DFlash) | `ghcr.io/aeon-7/vllm-aeon-ultimate-dflash:qwen36-v3`                            | 8000 |
 | ASR — [qwen3-asr-server](https://github.com/AEON-7/qwen3-asr-server)                                 | `ghcr.io/aeon-7/qwen3-asr-server:latest`                                       | 8001 |
-| **TTS** (this repo)                                                                                  | streaming server, built from this repo's `Dockerfile` (see [README → Quick start](../README.md#quick-start)); legacy v0.1: `ghcr.io/aeon-7/qwen3-tts-server:latest` | 8002 |
+| **TTS** (this repo)                                                                                  | `ghcr.io/aeon-7/qwen3-tts-server:streaming` (see [README → Quick start](../README.md#quick-start)); legacy v0.1: `ghcr.io/aeon-7/qwen3-tts-server:latest` | 8002 |
 
 Bring up all three, joined to the same `aeon-stack` bridge. Order doesn't
 matter functionally, but bring up the heavy LLM main first if memory is tight.
@@ -105,7 +105,7 @@ docker run -d --name qwen3-asr \
 
 ### TTS bring-up (this repo)
 
-Build the image and fetch the models as in the
+Fetch the models as in the
 [README quick start](../README.md#in-docker), then:
 
 ```bash
@@ -115,16 +115,17 @@ docker run -d --name qwen3-tts \
   -v "$PWD/models:/app/models:ro" -v "$PWD/voices:/app/voices" -v qwen3-tts-cache:/app/cache \
   -e NVIDIA_VISIBLE_DEVICES=all \
   -e TTS_ENV=/app/deploy/tts.env.dgx-spark \
-  qwen3-tts-server:streaming
+  ghcr.io/aeon-7/qwen3-tts-server:streaming
 ```
 
 `-p 8002:8002` opens the port to the LAN so the voice agent on the other
 host can reach it. The server has no authentication: limit the port to
 that host with a firewall.
 
-The image was built and tested on x86_64. On the Spark we ran the same
-server from a Python environment instead (README, "In a Python
-environment"), with `deploy/tts.env.dgx-spark`.
+The arm64 build was tested on a GB10 with the Spark settings
+(`-e TTS_ENV=/app/deploy/tts.env.dgx-spark`), beside an idle LLM: about
+11 GB of memory, first audio after about 0.33 s, 1.6× to 1.7× realtime,
+with a designed voice and a cloned one.
 
 ([`legacy/deploy-stack.sh`](../legacy/deploy-stack.sh) is an interactive
 one-shot for the legacy v0.1 image that also lays out the ASR and LLM

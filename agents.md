@@ -6,7 +6,8 @@ host. Self-contained: you do not need to read README.md first.
 This brings up the **streaming server** (`server.py`, faster-qwen3-tts
 engine, VoiceDesign plus voice clone). The first build, v0.1, lives in
 `legacy/` and is what the published image
-`ghcr.io/aeon-7/qwen3-tts-server:latest` contains; see
+`ghcr.io/aeon-7/qwen3-tts-server:latest` contains (the streaming image
+is the `:streaming` tag); see
 [legacy/README.md](legacy/README.md). To tell which one answers a port:
 `curl /health`. The streaming server reports
 `"backend": "faster-qwen3-tts"` and `"ready"`; v0.1 reports only
@@ -66,16 +67,17 @@ For a foreground test run instead: `bash deploy/run-tts.sh`.
 ```bash
 git clone https://github.com/AEON-7/qwen3-tts-server
 cd qwen3-tts-server
-docker build -t qwen3-tts-server:streaming .
+IMAGE=ghcr.io/aeon-7/qwen3-tts-server:streaming
+docker pull "$IMAGE"                         # x86_64 and arm64; or: docker build -t "$IMAGE" .
 mkdir -p models voices
 for m in Qwen3-TTS-12Hz-1.7B-VoiceDesign Qwen3-TTS-12Hz-1.7B-Base; do
-  docker run --rm -v "$PWD/models:/app/models" qwen3-tts-server:streaming \
+  docker run --rm -v "$PWD/models:/app/models" "$IMAGE" \
     hf download "Qwen/$m" --local-dir "/app/models/$m"
 done
 docker run -d --name qwen3-tts --runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all \
   -p 127.0.0.1:8002:8002 \
   -v "$PWD/models:/app/models:ro" -v "$PWD/voices:/app/voices" -v qwen3-tts-cache:/app/cache \
-  --restart unless-stopped qwen3-tts-server:streaming
+  --restart unless-stopped "$IMAGE"
 ```
 
 ## Wait for ready

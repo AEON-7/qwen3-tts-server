@@ -20,7 +20,7 @@ Two modes, served side by side from one process:
 | Host | First audio | Speed against realtime | Measured |
 | --- | --- | --- | --- |
 | RTX 5090 (32 GB), WSL2 | **85 to 97 ms** | **3.5× to 5.4×** | November 2026, this source |
-| DGX Spark (GB10) | about 0.4 s | 1.65× to 1.75× | June 2026, an earlier revision |
+| GB10 (the DGX Spark's chip), Spark settings | 0.33 to 0.36 s | 1.6× to 1.7× | November 2026, this source, a short smoke test |
 
 For the matching ASR server see
 [**qwen3-asr-server**](https://github.com/AEON-7/qwen3-asr-server). For
@@ -37,8 +37,9 @@ the voice agent that uses both, and the full write-up of the tuning, see
 > - **`legacy/` is the first build (v0.1)**: non-streaming, one model, no
 >   clone. The published image `ghcr.io/aeon-7/qwen3-tts-server:latest`
 >   still contains that build. See [legacy/README.md](legacy/README.md).
-> - **No image of the streaming server is published yet.** Build it from
->   the `Dockerfile` here, or run it in a Python environment.
+> - **The streaming image is `ghcr.io/aeon-7/qwen3-tts-server:streaming`**, for x86_64 and
+>   arm64, built from the `Dockerfile` here. `:latest` and `:v1.0.0`
+>   are still the v0.1 build.
 > - Earlier versions of this README described a `0.3.0` API read from a
 >   server we ran before this one. Where the two differ (health fields,
 >   the voice list, some request fields, response headers), the
@@ -75,19 +76,20 @@ and Ubuntu).
 ### In Docker
 
 ```bash
-docker build -t qwen3-tts-server:streaming .
+IMAGE=ghcr.io/aeon-7/qwen3-tts-server:streaming
+docker pull "$IMAGE"                         # or build it: docker build -t "$IMAGE" .
 
 # the models, once (the hf CLI is in the image)
 mkdir -p models voices
 for m in Qwen3-TTS-12Hz-1.7B-VoiceDesign Qwen3-TTS-12Hz-1.7B-Base; do
-  docker run --rm -v "$PWD/models:/app/models" qwen3-tts-server:streaming \
+  docker run --rm -v "$PWD/models:/app/models" "$IMAGE" \
     hf download "Qwen/$m" --local-dir "/app/models/$m"
 done
 
 docker run -d --name qwen3-tts --runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all \
   -p 127.0.0.1:8002:8002 \
   -v "$PWD/models:/app/models:ro" -v "$PWD/voices:/app/voices" -v qwen3-tts-cache:/app/cache \
-  --restart unless-stopped qwen3-tts-server:streaming
+  --restart unless-stopped "$IMAGE"
 
 docker logs -f qwen3-tts                    # wait for "Ready"
 docker exec qwen3-tts python3 scripts/smoke.py
@@ -98,9 +100,11 @@ The image uses the RTX 5090 settings. For the Spark settings add
 passed with `-e` overrides the settings file. The base image is Debian
 trixie, pinned by digest.
 
-The image was built and tested on x86_64. The base image and the pinned
-wheels exist for arm64 as well, but we have not built it there: on the
-Spark we ran the server from a Python environment.
+The image is published for x86_64 and arm64. The x86_64 build was tested
+on an RTX 5090. The arm64 build was tested on a GB10 with the Spark settings
+(`-e TTS_ENV=/app/deploy/tts.env.dgx-spark`), beside an idle LLM: about
+11 GB of memory, first audio after about 0.33 s, 1.6× to 1.7× realtime,
+with a designed voice and a cloned one.
 
 ### Start time
 
@@ -109,8 +113,9 @@ On the RTX 5090 that took about four minutes. During the compile the
 log shows `No valid triton configs` and `out of resource` lines: the
 compiler is trying kernel variants, and they are not failures. Later
 starts reuse the cache: 30 to 70 s on the RTX 5090, most of it model
-loading and warm-up. The server opens its port only after warm-up, so
-until then connections are refused.
+loading and warm-up. On a GB10 with the Spark settings the first start
+took 180 s and the next one 80 s. The server opens its port only after
+warm-up, so until then connections are refused.
 
 Once the models are on disk the server needs no network. It was tested
 with `HF_HUB_OFFLINE=1`.
