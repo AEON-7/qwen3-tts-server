@@ -25,12 +25,23 @@ Other variants are supported but unbenchmarked on this image — they should
 
 ## Qwen-Audio-3.1 is not among them
 
-Qwen-Audio-3.1 (September 2026: TTS, TTS-Next, ASR, ASR-Next, Realtime)
-is offered as a hosted API on Alibaba Cloud Model Studio. No weights
-are published on Hugging Face or ModelScope, and the QwenLM GitHub
-organisation has no repository for it (checked 30 November 2026), so it
-cannot be served locally. Qwen3-TTS, below, is the newest Qwen speech
-model with downloadable weights.
+The speech models of Qwen-Audio-3.1 (September 2026: synthesis,
+recognition, live conversation, sound generation) are offered as a
+hosted API on Alibaba Cloud Model Studio, under ids such as
+`qwen-audio-3.1-tts-flash`. No weights for them are published on Hugging
+Face or ModelScope, so they cannot be served locally. Qwen3-TTS, below,
+is the newest Qwen text-to-speech model with downloadable weights.
+
+One part of the 3.1 line is open. On 30 November 2026 the Qwen audio
+team published
+[Qwen-Audio-3.1-Jev and Qwen-Audio-3.1-Jev-Tiny](https://github.com/QwenAudio/Qwen-Audio-Jev)
+(weights under `FunAudioLLM/` on Hugging Face and ModelScope, CC
+BY-NC-SA 4.0). They are audio decision models: given audio and a
+question they return a choice, a probability or a rating, and they do
+not generate speech or text. The family lists speech activity and turn
+completion among its tasks, and Jev-Tiny gives a streaming decision
+every 160 ms, which makes it a candidate for the listening side of a
+voice agent. We have not run it. Checked on 2 December 2026.
 
 ## Qwen3-TTS family
 

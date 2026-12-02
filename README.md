@@ -29,11 +29,15 @@ November 2026 with [`scripts/bench.py`](scripts/bench.py):
 medians over short, medium and long lines with a designed and a cloned
 voice; the full table and the conditions are under [Speed](#speed).
 
-Qwen3-TTS (January 2026) is the newest Qwen speech model with weights
-to download. Qwen-Audio-3.1 (September 2026) is a hosted API on Alibaba
-Cloud; no weights are published, so no local server can run it. We
-checked Hugging Face, ModelScope and the QwenLM GitHub organisation on
-30 November 2026.
+Qwen3-TTS (January 2026) is the newest Qwen text-to-speech model with
+weights to download. The speech models of Qwen-Audio-3.1 (September
+2026: synthesis, recognition, live conversation) are a hosted API on
+Alibaba Cloud, so no local server can run them. The first open weights
+with the 3.1 name,
+[Qwen-Audio-3.1-Jev and Jev-Tiny](https://github.com/QwenAudio/Qwen-Audio-Jev)
+(30 November 2026), are audio decision models: they judge audio and do
+not speak. Checked on Hugging Face, ModelScope and GitHub on 2 December
+2026; see [docs/MODELS.md](docs/MODELS.md#qwen-audio-31-is-not-among-them).
 
 For the matching ASR server see
 [**qwen3-asr-server**](https://github.com/AEON-7/qwen3-asr-server). For
@@ -62,6 +66,21 @@ the voice agent that uses both, and the full write-up of the tuning, see
 
 You need an NVIDIA GPU with about 10 GB free, a recent driver, and
 Python 3.12 or Docker with the NVIDIA container runtime.
+
+| Your machine | How it runs | Settings |
+| --- | --- | --- |
+| Linux, x86_64, NVIDIA GPU | Docker or a Python environment, below | `deploy/tts.env.rtx5090` |
+| NVIDIA DGX Spark | Docker, with `-e TTS_ENV=/app/deploy/tts.env.dgx-spark` | `deploy/tts.env.dgx-spark` |
+| Windows 11 | inside WSL2, then as on Linux | `deploy/tts.env.rtx5090` |
+| Mac | not on the Mac: it is the client of a server on an NVIDIA machine | |
+
+The steps for each, with what we tested and what we did not, are in
+[skills/qwen3-tts-voice/references/platforms.md](skills/qwen3-tts-voice/references/platforms.md).
+
+**Have an agent do it.** [skills/qwen3-tts-voice](skills/qwen3-tts-voice/SKILL.md)
+is a skill for a coding agent: it finds out what machine it is on, brings
+the server up with the right settings, connects your agent and gives a
+persona its voice. Point your agent at that folder and say what you want.
 
 ### In a Python environment
 
@@ -352,6 +371,18 @@ voice, applied per request:
 - `"An elderly British man, gravelly and warm, slow and deliberate."`
 - `"A cheerful young woman with a slight French accent, energetic pacing."`
 
+To hear a description and to keep the voice you like as a library
+voice, so it sounds the same every time:
+
+```bash
+python3 scripts/voice.py audition --description "An elderly British man, gravelly and warm, slow and deliberate."
+python3 scripts/voice.py lock narrator --description "An elderly British man, gravelly and warm, slow and deliberate."
+```
+
+`lock` writes `voices/narrator.wav` and `voices/narrator.txt`. The voice is
+then `"model": "qwen3-tts-clone", "voice": "narrator"`, with no restart.
+More in [personas.md](skills/qwen3-tts-voice/references/personas.md).
+
 ## Voice clone
 
 ```bash
@@ -541,6 +572,8 @@ Milestones unlock bigger work: reaching **500 paid supporters** will fund fine-t
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): full-stack topology with an LLM, ASR and Matrix
 - [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md): Matrix voice calls, OpenAI SDK, OpenWebUI, Home Assistant, raw HTTP
 - [agents.md](agents.md): bring-up runbook for an AI agent
+- [skills/qwen3-tts-voice](skills/qwen3-tts-voice/SKILL.md): the agent skill, with [platforms](skills/qwen3-tts-voice/references/platforms.md), [settings](skills/qwen3-tts-voice/references/settings.md), [connecting an agent](skills/qwen3-tts-voice/references/connect.md) and [voices for personas](skills/qwen3-tts-voice/references/personas.md)
+- [scripts/voice.py](scripts/voice.py): hear a described voice, and keep one as a library voice
 - [scripts/smoke.py](scripts/smoke.py), [scripts/bench.py](scripts/bench.py): the check after a start, and the speed benchmark
 - [legacy/README.md](legacy/README.md): the v0.1 build
 

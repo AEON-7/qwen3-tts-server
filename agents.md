@@ -13,6 +13,11 @@ is the `:streaming` tag); see
 `"backend": "faster-qwen3-tts"` and `"ready"`; v0.1 reports only
 `{"status":"ok","model_loaded":true}`.
 
+For the choice of machine (Linux, DGX Spark, Windows with WSL2, Mac), the
+reasons behind the settings, connecting an agent and giving a persona a
+voice, read the skill in
+[skills/qwen3-tts-voice/SKILL.md](skills/qwen3-tts-voice/SKILL.md).
+
 ## Preconditions
 
 1. **GPU**: NVIDIA, about 10 GB of memory free for both models
@@ -22,8 +27,9 @@ is the `:streaming` tag); see
    (`docker info | grep -i runtimes` must list `nvidia`).
 3. **Disk**: about 8.5 GB for the two models, plus 7 GB for the Python
    environment or 13 GB for the image.
-4. **Network**: HTTPS to `huggingface.co`, `pypi.org` and
-   `download.pytorch.org` for the install. None at run time.
+4. **Network**: HTTPS to `github.com`, `huggingface.co`, and `pypi.org`
+   and `download.pytorch.org` (Python path) or `ghcr.io` (Docker path)
+   for the install. None at run time.
 
 ## Decisions to make before you start
 
@@ -123,6 +129,9 @@ work; README, "Speed", has our numbers to compare with).
 Put `<id>.wav` and `<id>.txt` (the transcript of the clip) into the
 voices folder and restart the service, so the voice is encoded at start.
 Then `{"model":"qwen3-tts-clone","voice":"<id>","input":"..."}`.
+
+To make a described voice permanent, `python3 scripts/voice.py lock <id>
+--description "..."` writes both files from one take. Ask the user first.
 
 ## Wire a voice agent on another host
 
