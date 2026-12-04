@@ -7,7 +7,8 @@ OpenAI-compatible `/v1/audio/speech` server for
 with **realtime chunked streaming**: audio is sent while the GPU is still
 generating. It runs on the
 [**faster-qwen3-tts**](https://github.com/andimarafioti/faster-qwen3-tts)
-CUDA-graph engine.
+CUDA-graph engine. On an Apple silicon Mac the same API is served by
+`server_mlx.py`, on [**mlx-audio**](https://github.com/Blaizzy/mlx-audio).
 
 Two modes, served side by side from one process:
 
@@ -17,13 +18,14 @@ Two modes, served side by side from one process:
   server's library (`GET /v1/audio/voices`), or clone from a reference
   clip sent with the request.
 
-**Faster than realtime on both machines we run it on**, measured in
-November 2026 with [`scripts/bench.py`](scripts/bench.py):
+**Faster than realtime on all three machines we ran it on**, measured in
+November and December 2026 with [`scripts/bench.py`](scripts/bench.py):
 
 | Host | First audio | Speed against realtime | Two voices at once |
 | --- | --- | --- | --- |
 | RTX 5090 (32 GB), WSL2 | **76 to 109 ms** | **3.5× to 5.6×** | 4.5× each |
 | NVIDIA DGX Spark | **0.33 to 0.34 s** | **1.4× to 1.75×** | 1.2× each (with `QWEN_TTS_LOCK=per-model`) |
+| MacBook Pro, M4 Pro (48 GB), MLX | **0.12 to 0.15 s** described, 0.36 to 0.40 s cloned | **2.2× to 3.25×** | 1.7× and 1.5× |
 
 "Speed" is seconds of audio produced per second. The ranges are the
 medians over short, medium and long lines with a designed and a cloned
@@ -51,6 +53,9 @@ the voice agent that uses both, and the full write-up of the tuning, see
 >   streaming line, plus optional switches added for a desktop GPU
 >   (model copies, a CUDA stream per copy, exit on a CUDA error). It ran
 >   on a DGX Spark and now runs on an RTX 5090.
+> - **`server_mlx.py` is the same server for Apple silicon**, on MLX: the
+>   same endpoints, request fields, voice library and client scripts, with
+>   a different engine underneath. See [On a Mac](#on-a-mac-apple-silicon).
 > - **`legacy/` is the first build (v0.1)**: non-streaming, one model, no
 >   clone. The published image `ghcr.io/aeon-7/qwen3-tts-server:latest`
 >   still contains that build. See [legacy/README.md](legacy/README.md).
@@ -65,14 +70,16 @@ the voice agent that uses both, and the full write-up of the tuning, see
 ## Quick start
 
 You need an NVIDIA GPU with about 10 GB free, a recent driver, and
-Python 3.12 or Docker with the NVIDIA container runtime.
+Python 3.12 or Docker with the NVIDIA container runtime. Or an Apple
+silicon Mac and Python 3.12.
 
 | Your machine | How it runs | Settings |
 | --- | --- | --- |
 | Linux, x86_64, NVIDIA GPU | Docker or a Python environment, below | `deploy/tts.env.rtx5090` |
 | NVIDIA DGX Spark | Docker, with `-e TTS_ENV=/app/deploy/tts.env.dgx-spark` | `deploy/tts.env.dgx-spark` |
 | Windows 11 | inside WSL2, then as on Linux | `deploy/tts.env.rtx5090` |
-| Mac | not on the Mac: it is the client of a server on an NVIDIA machine | |
+| Mac, Apple silicon | natively on MLX: `deploy/install-mac.sh`, then `deploy/run-tts-mac.sh` | `deploy/tts.env.mac` |
+| Mac, Intel | not on the Mac: it is the client of a server on another machine | |
 
 The steps for each, with what we tested and what we did not, are in
 [skills/qwen3-tts-voice/references/platforms.md](skills/qwen3-tts-voice/references/platforms.md).
@@ -137,6 +144,51 @@ on an RTX 5090. The arm64 build was tested on a DGX Spark with the Spark
 settings (`-e TTS_ENV=/app/deploy/tts.env.dgx-spark`), beside an idle
 LLM: about 11 GB of system memory, with a designed voice and a cloned
 one. Its figures are under [Speed](#speed).
+
+### On a Mac (Apple silicon)
+
+```bash
+git clone https://github.com/AEON-7/qwen3-tts-server
+cd qwen3-tts-server
+bash deploy/install-mac.sh                  # ./venv, and both models into ./models (about 6 GB)
+cp deploy/tts.env.mac deploy/tts.env
+bash deploy/run-tts-mac.sh                  # 127.0.0.1:8002, ready in seconds
+```
+
+In a second terminal, once the log says `Ready`:
+
+```bash
+python3 scripts/smoke.py                    # health, both voices, time to first audio
+```
+
+This starts `server_mlx.py`. It loads the MLX conversions of the same
+two models
+([`mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit`](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit)
+and
+[`...-Base-8bit`](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit))
+and answers the API described below, so a client, `scripts/smoke.py`,
+`scripts/bench.py` and `scripts/voice.py` work against it unchanged.
+`/health` says `"backend": "mlx-audio"`.
+
+- The installer needs Python 3.12 (`brew install python@3.12`), or
+  [uv](https://docs.astral.sh/uv/), which fetches it. Docker is not a
+  path on a Mac: a container there cannot reach the GPU.
+- There is no compile step. With the models on disk the server was ready
+  5 to 6 s after the launch command, and 21 s on its first start in a new
+  folder. Once the models are there it needs no network: it was tested
+  with `HF_HUB_OFFLINE=1`.
+- With the 8-bit weights the server held 6.4 GB of memory, and 11 GB at
+  its peak during the start. We ran it on a 48 GB Mac only. On a 16 GB
+  Mac take the 4-bit weights (`TTS_MLX_QUANT=4bit` for the installer and
+  in `deploy/tts.env`): 4.9 GB, 9.9 GB at the peak.
+- A Mac that goes to sleep stops the server.
+  `caffeinate -i bash deploy/run-tts-mac.sh` keeps it awake while the
+  server runs. Closing the lid still sleeps a MacBook that has no
+  external display.
+
+What differs from `server.py` is listed under
+[Settings on a Mac](#settings-on-a-mac). The figures are under
+[Speed on Apple silicon](#speed-on-apple-silicon).
 
 ### Start time
 
@@ -212,6 +264,89 @@ How this was measured, on 30 November 2026:
 python3 scripts/bench.py                    # add --json results.json to keep every single result
 ```
 
+### Speed on Apple silicon
+
+`server_mlx.py` with `deploy/tts.env.mac` (8-bit weights, four frames
+per chunk, `per-model`) on a MacBook Pro with an M4 Pro. Each cell is
+the median of ten requests, with the lowest and highest in brackets.
+
+| Voice and line | Audio | First audio | Speed |
+| --- | --- | --- | --- |
+| Designed, short line | about 2 s | 116 ms (116 to 117) | 3.03× (2.97 to 3.08) |
+| Designed, medium line | about 5 s | 133 ms (132 to 133) | 3.17× (3.15 to 3.20) |
+| Designed, long line | about 25 s | 148 ms (147 to 148) | 3.25× (3.24 to 3.26) |
+| Cloned, short line | about 2 s | 364 ms (363 to 365) | 2.19× (1.83 to 2.25) |
+| Cloned, medium line | about 5.5 s | 369 ms (369 to 370) | 2.68× (2.66 to 2.69) |
+| Cloned, long line | about 19 s | 396 ms (396 to 397) | 2.99× (2.98 to 2.99) |
+
+A cloned voice starts later than a designed one here. The MLX engine
+reads the whole reference clip and its transcript before the first
+frame; with our 23 s clip that step alone took 0.19 s. A request with
+`"xvec_only": true` reads the clip only for its speaker embedding and
+leaves the clip and its transcript out of that step. It started after
+195 ms in one test. We did not measure how close that voice stays to the
+clip.
+
+A designed and a cloned voice requested at the same moment, the long
+line each:
+
+| `QWEN_TTS_LOCK` | Designed voice | Cloned voice | Both together |
+| --- | --- | --- | --- |
+| `per-model` (the profile) | 149 ms to first audio, 1.72× | 541 ms, 1.54× | 3.1 s of audio per second |
+| `global` | whichever request arrives first runs at full speed | the other one waits for it: 7 to 9 s to first audio | 3.1 s of audio per second |
+
+The weights come in several sizes. Smaller ones are faster and need
+less memory:
+
+| `TTS_MLX_QUANT` | On disk, both models | Memory in use (peak at start) | Designed, long line | Cloned, long line | First audio, medium line: designed, cloned | Two at once: designed, cloned |
+| --- | --- | --- | --- | --- | --- | --- |
+| `8bit` (the profile) | 5.8 GB | 6.4 GB (11 GB) | 3.25× | 2.99× | 133 ms, 369 ms | 1.72×, 1.54× |
+| `6bit` | 5.0 GB | 5.6 GB (10 GB) | 3.58× | 3.29× | 126 ms, 365 ms | 1.92×, 1.69× |
+| `4bit` | 4.4 GB | 4.9 GB (9.9 GB) | 4.15× | 3.76× | 115 ms, 351 ms | 2.24×, 1.94× |
+
+The unquantized `bf16` conversion was the slowest: 2.3× for a designed
+voice, measured in the engine without the server. We did not measure a
+`5bit` pair.
+
+To see whether the smaller weights damage the speech, each size spoke
+12 lines twice with a designed and twice with a cloned voice (48 takes
+per size). Whisper large-v3-turbo wrote down every take, and the
+model's speaker encoder compared each cloned take with the reference
+clip:
+
+| `TTS_MLX_QUANT` | Words heard differently, of 860 | Takes far too short or long | Likeness of cloned takes to the clip: median (lowest) |
+| --- | --- | --- | --- |
+| `8bit` | 3 | 0 of 48 | 0.992 (0.981) |
+| `6bit` | 5 | 0 of 48 | 0.993 (0.981) |
+| `4bit` | 4 | 0 of 48 | 0.991 (0.978) |
+
+Ten of those twelve words are "I am" written down as "I'm". This check
+finds broken or wrong speech. It does not find a subtle loss of sound
+quality: we ran no listening test. The profile stays at 8 bit, the
+largest of the quantized sizes. `4bit` is the choice for a Mac with
+16 GB, and for more speed.
+
+Frames per chunk (`QWEN_TTS_CHUNK_SIZE`, 8-bit weights, `global`,
+medium line for first audio and long line for speed):
+
+| Chunk | First audio, designed | First audio, cloned | Speed, designed | Speed, cloned |
+| --- | --- | --- | --- | --- |
+| `2` | 91 ms | 337 ms | 2.92× | 2.71× |
+| `4` (the profile) | 134 ms | 370 ms | 3.26× | 3.02× |
+| `8` | 227 ms | 480 ms | 3.34× | 3.04× |
+
+How this was measured, on 3 December 2026:
+
+- **MacBook Pro, M4 Pro** (14 CPU cores, 20 GPU cores, 48 GB), macOS
+  26.5, on mains power. The Mac was in ordinary use; we started no other
+  GPU work and did not check what else used the GPU. Python 3.12, mlx
+  0.32.5, mlx-audio 0.6.9.
+- **The script** is the same `scripts/bench.py`, run on the Mac itself.
+  The cloned voice is a designed voice kept with `scripts/voice.py lock`:
+  a 23 s clip with its transcript.
+- **Not measured:** a language model generating on the same Mac at the
+  same time, a Mac with less memory, and any other chip.
+
 ## Voice library
 
 A voice is two files in the voices folder (`./voices`, or `/app/voices`
@@ -269,6 +404,10 @@ progress for 45 s; `deploy/tts-watchdog.sh` restarts the service on
 that. `busy` and `queued` count requests that are generating and
 waiting.
 
+`server_mlx.py` reports `"backend": "mlx-audio"` and a single value in
+`chunk_schedule`, and adds two fields: `versions` (of `mlx` and
+`mlx-audio`) and `models` (the two model folders it loaded).
+
 ### `GET /v1/audio/voices`
 
 ```json
@@ -300,6 +439,14 @@ Only `input` is required.
 
 A request with `ref_audio` and `model: qwen3-tts` is treated as a clone.
 
+On a Mac (`server_mlx.py`) the same fields apply, with these
+differences. `append_silence` and `non_streaming_mode` are accepted and
+ignored. On a cloned voice `"do_sample": false` decodes greedily; a
+designed voice ignores it, as on `server.py`. A `language` the model
+does not know is refused with `400`, and `auto` lets the model decide.
+A cloned voice with a transcript runs with the engine's repetition
+penalty for cloning, 1.5.
+
 ### Responses
 
 | Format | Body |
@@ -318,8 +465,8 @@ model for that mode is not loaded.
 ### Authentication
 
 There is none. The server does not read the `Authorization` header, so a
-client may send any key. `deploy/run-tts.sh` binds to `127.0.0.1` for
-that reason. To serve other machines, set `TTS_HOST` and limit who can
+client may send any key. `deploy/run-tts.sh` and
+`deploy/run-tts-mac.sh` bind to `127.0.0.1` for that reason. To serve other machines, set `TTS_HOST` and limit who can
 reach the port with a firewall or put a proxy with authentication in
 front. Never expose the port to the internet.
 
@@ -427,8 +574,9 @@ with client.audio.speech.with_streaming_response.create(
 
 Settings are environment variables, read from the file `TTS_ENV` points
 at. Each has a command-line flag of the same meaning
-(`python server.py --help`). Two profiles are in `deploy/`:
-`tts.env.rtx5090` and `tts.env.dgx-spark`.
+(`python server.py --help`). Two profiles for `server.py` are in
+`deploy/`: `tts.env.rtx5090` and `tts.env.dgx-spark`. The Mac has its
+own, `tts.env.mac`; see [Settings on a Mac](#settings-on-a-mac).
 
 | Variable | Default | RTX 5090 | DGX Spark | Meaning |
 | --- | --- | --- | --- | --- |
@@ -451,6 +599,39 @@ at. Each has a command-line flag of the same meaning
 On the RTX 5090 the server holds 9.8 GB of GPU memory with both models
 loaded. What we tried and rejected on that card, with the numbers, is in
 the [realtime voice page](https://github.com/AEON-7/matrix-voip-agent/blob/main/docs/REALTIME-VOICE.md#what-the-tts-benchmark-showed).
+
+### Settings on a Mac
+
+`deploy/run-tts-mac.sh` reads these from `deploy/tts.env`, a copy of
+`deploy/tts.env.mac`, and hands them to `server_mlx.py`
+(`python server_mlx.py --help` lists its flags). `TTS_MLX_QUANT` is
+read by the installer and the launcher, not by the server:
+
+| Variable | Default | `tts.env.mac` | Meaning |
+| --- | --- | --- | --- |
+| `TTS_MLX_QUANT` | `8bit` | `8bit` | Which weights the installer downloads and the launcher loads: `8bit`, `6bit`, `5bit`, `4bit` or `bf16`. See [Speed on Apple silicon](#speed-on-apple-silicon). |
+| `QWEN_TTS_CHUNK_SIZE` | `4` | `4` | Codec frames per streamed chunk. One size for the whole stream. |
+| `QWEN_TTS_LOCK` | `global` | `per-model` | `global`: one generation at a time. `per-model`: a designed and a cloned voice generate side by side and share the speed. Use `global` when a language model generates on the same Mac while speech is made. |
+| `QWEN_TTS_LIVE_MAX_CHARS` | `300` | `300` | As above. |
+| `QWEN_TTS_CLONE_TEMPERATURE`, `_TOP_K`, `_TOP_P`, `_DO_SAMPLE` | `0.5`, `20`, `0.9`, `1` | `0.5`, `30`, `0.9`, `1` | Clone sampling when the request sets none. |
+| `QWEN_TTS_MAX_FRAMES_PER_CHAR`, `QWEN_TTS_MAX_FRAMES_BASE`, `QWEN_TTS_TRAILING_SILENCE_S` | `1.6`, `35`, `2.0` | `1.6`, `35`, `0` | The runaway guard, as below. |
+| `QWEN_TTS_LANGUAGE`, `QWEN_TTS_VOICES_DIR`, `QWEN_TTS_DESIGN_MODEL`, `QWEN_TTS_CLONE_MODEL` | | | As above. `deploy/run-tts-mac.sh` sets the folders. |
+
+It does not read the variables that steer the CUDA engine:
+`QWEN_TTS_CHUNK_SCHEDULE`, `QWEN_TTS_COMPILE`, the `_REPLICAS` pair,
+`QWEN_TTS_CLONE_REF_CTX`, `QWEN_TTS_MAX_SEQ_LEN`, `QWEN_TTS_DECODE_LOOP`,
+`QWEN_TTS_EXIT_ON_CUDA_ERROR` and `QWEN_TTS_GRAPH_DECODE_MAX`.
+
+What else differs from `server.py`:
+
+- One chunk size in place of a schedule. The MLX decoder decodes only
+  the new frames of each chunk, so small chunks cost little.
+- One worker thread does all generation. With `per-model` a designed
+  and a cloned voice take turns, one chunk each. Two requests for the
+  same model always run one after the other.
+- No CustomVoice model and no model copies.
+- The model has no minimum length on this engine. When a take comes out
+  empty the server asks for it again, up to three times in all.
 
 ### Scheduling
 
@@ -492,6 +673,10 @@ On a host that shares memory with a large LLM, such as the DGX Spark,
 start the LLM first and let TTS load only when enough memory is free.
 Ours waited for 25 GB available before loading.
 
+For the Mac the repository has no service definition and no watchdog.
+Run `deploy/run-tts-mac.sh` in a terminal or under your own launchd
+job.
+
 ## What the server changes at start
 
 - If `/voices` does not exist and the process may create it, it becomes
@@ -500,6 +685,9 @@ Ours waited for 25 GB available before loading.
   a fallback, the server patches that one line in the installed file
   before it loads the package. Without the patch the codec fails to
   load with current `transformers`.
+
+`server_mlx.py` does neither. It only creates the voices folder when it
+is missing.
 
 ## Wire it into a Matrix voice agent
 
@@ -555,16 +743,98 @@ Patreon wrongfully shut down our account without notice and never responded to o
 
 Milestones unlock bigger work: reaching **500 paid supporters** will fund fine-tuning larger models and bigger project releases. Subscribers also get early access to new releases, such as the [AEON DFlash2 drafter](https://huggingface.co/AEON-7/AEON-DFlash2-Qwen3.8-27B).
 
-## Credits
+## Credits and citations
 
-- [**andimarafioti/faster-qwen3-tts**](https://github.com/andimarafioti/faster-qwen3-tts):
-  the CUDA-graph streaming engine this server runs on.
-- [**mARTin-B78/dgx-spark-faster-qwen3-tts**](https://github.com/mARTin-B78/dgx-spark-faster-qwen3-tts):
-  DGX Spark packaging of that engine.
-- [**Qwen3-TTS**](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign):
-  the model weights
-  ([VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign),
-  [Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base)).
+This server is a layer over other people's work. The model, both
+engines and the weights are theirs.
+
+| Work | By | What it does here | License |
+| --- | --- | --- | --- |
+| [**Qwen3-TTS**](https://github.com/QwenLM/Qwen3-TTS): the model, its 12 Hz codec and the `qwen-tts` package | the Qwen team at Alibaba Cloud | Every voice this server makes. The weights are [VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign) and [Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) | Apache-2.0 |
+| [**faster-qwen3-tts**](https://github.com/andimarafioti/faster-qwen3-tts) | Andres Marafioti | The CUDA-graph engine under `server.py`. `server.py` descends from its example server, and its sampling, frame loop and streaming decode follow the engine's own | MIT |
+| [**qwen-tts-hf**](https://pypi.org/project/qwen-tts-hf/) | an unofficial build of the Qwen team's `qwen-tts` package for Transformers 5; its source repository is [andimarafioti/Qwen3-TTS](https://github.com/andimarafioti/Qwen3-TTS/tree/distribution/qwen-tts-hf) | The model code `server.py` loads | Apache-2.0 |
+| [**dgx-spark-faster-qwen3-tts**](https://github.com/mARTin-B78/dgx-spark-faster-qwen3-tts) | mARTin-B78 | Related work: a packaging of the same engine for the DGX Spark (GB10, arm64, CUDA 13), the machine this server was first built for. Not part of this repository | MIT |
+| [**mlx-audio**](https://github.com/Blaizzy/mlx-audio) (now at Neywa-Labs/mlx-audio) | Prince Canuma and its contributors | The engine under `server_mlx.py`: its Qwen3-TTS model, streaming decoder and loaders | MIT |
+| [**MLX**](https://github.com/ml-explore/mlx) | Apple machine learning research | The array framework mlx-audio runs on | MIT |
+| [**mlx-community**](https://huggingface.co/mlx-community) conversions of the weights | the MLX community on Hugging Face | The weights the Mac server loads | Apache-2.0 on the model cards we read |
+| [**Whisper**](https://github.com/openai/whisper) large-v3-turbo | OpenAI | The recogniser in the quality check under [Speed on Apple silicon](#speed-on-apple-silicon) | MIT |
+
+faster-qwen3-tts in turn credits
+[Qwen3-TTS-streaming](https://github.com/dffdeeq/Qwen3-TTS-streaming) by
+dffdeeq for streaming code it adapted and
+[nano-qwen3tts-vllm](https://github.com/tsdocode/nano-qwen3tts-vllm) by
+tsdocode as the inspiration for its use of CUDA graphs.
+
+The servers also stand on PyTorch and torchaudio, Hugging Face
+Transformers, Accelerate and Hub, ONNX Runtime, FastAPI, Starlette,
+Uvicorn, Pydantic, NumPy and python-soundfile, at the versions in
+`requirements.txt` and `requirements-mlx.txt`.
+
+Which parts of this repository are adapted from which project, and the
+copyright and license notices, are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The notice for the
+adapted code is also printed at the head of `server.py` and
+`server_mlx.py`.
+
+### Citations
+
+If you publish work made with this server, cite the model, and the
+engine you ran. The first three entries are the ones their authors ask
+for.
+
+The model:
+
+```bibtex
+@article{Qwen3-TTS,
+  title={Qwen3-TTS Technical Report},
+  author={Hangrui Hu and Xinfa Zhu and Ting He and Dake Guo and Bin Zhang and Xiong Wang and Zhifang Guo and Ziyue Jiang and Hongkun Hao and Zishan Guo and Xinyu Zhang and Pei Zhang and Baosong Yang and Jin Xu and Jingren Zhou and Junyang Lin},
+  journal={arXiv preprint arXiv:2601.15621},
+  year={2026}
+}
+```
+
+On a Mac, the engine and its framework:
+
+```bibtex
+@misc{mlx-audio,
+  author = {Canuma, Prince},
+  title = {MLX Audio},
+  year = {2025},
+  howpublished = {\url{https://github.com/Blaizzy/mlx-audio}},
+  note = {Audio processing library for Apple Silicon with TTS, STT, and STS capabilities.}
+}
+
+@software{mlx2023,
+  author = {Awni Hannun and Jagrit Digani and Angelos Katharopoulos and Ronan Collobert},
+  title = {{MLX}: Efficient and flexible machine learning on Apple silicon},
+  url = {https://github.com/ml-explore},
+  version = {0.0},
+  year = {2023},
+}
+```
+
+On an NVIDIA machine, the engine. Its repository offers no entry of its
+own, so this one is ours:
+
+```bibtex
+@misc{faster-qwen3-tts,
+  author = {Marafioti, Andres},
+  title = {Faster Qwen3-TTS},
+  year = {2026},
+  howpublished = {\url{https://github.com/andimarafioti/faster-qwen3-tts}}
+}
+```
+
+The recogniser in our quality check:
+
+```bibtex
+@article{radford2022whisper,
+  title={Robust Speech Recognition via Large-Scale Weak Supervision},
+  author={Alec Radford and Jong Wook Kim and Tao Xu and Greg Brockman and Christine McLeavey and Ilya Sutskever},
+  journal={arXiv preprint arXiv:2212.04356},
+  year={2022}
+}
+```
 
 ## Documentation index
 
@@ -576,9 +846,19 @@ Milestones unlock bigger work: reaching **500 paid supporters** will fund fine-t
 - [scripts/voice.py](scripts/voice.py): hear a described voice, and keep one as a library voice
 - [scripts/smoke.py](scripts/smoke.py), [scripts/bench.py](scripts/bench.py): the check after a start, and the speed benchmark
 - [legacy/README.md](legacy/README.md): the v0.1 build
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): the projects this one is built on, their licenses and copyright notices
 
 ## License
 
 Apache-2.0. The model weights are published by Qwen, also under
 Apache-2.0; see the
 [model card](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign).
+The 8-bit MLX conversions carry the same license on their model cards.
+
+The engines and libraries keep their own licenses, MIT for
+faster-qwen3-tts, mlx-audio and MLX. `server.py` and `server_mlx.py`
+contain code adapted from faster-qwen3-tts; its notice is at the head of
+both files and in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The API follows the
+shape of OpenAI's speech endpoint so that existing clients work; this
+project is independent and not affiliated with Alibaba, OpenAI, Apple
+or NVIDIA.

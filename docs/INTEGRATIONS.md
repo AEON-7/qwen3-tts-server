@@ -228,3 +228,10 @@ The **streaming server** runs on the
 [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts)
 CUDA-graph engine instead. We have run it on aarch64 (DGX Spark) and on
 x86_64 (RTX 5090 under WSL2) with the versions in `requirements.txt`.
+
+On an Apple silicon Mac, `server_mlx.py` serves the same API on
+[mlx-audio](https://github.com/Blaizzy/mlx-audio), with the versions in
+`requirements-mlx.txt`. Every integration on this page talks to it the
+same way. We have run it on an M4 Pro MacBook Pro with the client
+scripts in `scripts/`; we have not yet put it behind a voice agent on a
+live call.

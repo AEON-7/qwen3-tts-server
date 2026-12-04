@@ -6,4 +6,5 @@ cache
 legacy
 docs
 *.md
+!THIRD_PARTY_NOTICES.md
 __pycache__

@@ -11,6 +11,13 @@
 > we do not run that one. The variant-switching workflow below
 > (`QWEN_TTS_MODEL` + `legacy/deploy-tts.sh`) applies to the **legacy
 > v0.1 build** only.
+>
+> **Mac server (`server_mlx.py`):** loads the MLX conversions of the same
+> two variants, `mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-<size>`
+> and `mlx-community/Qwen3-TTS-12Hz-1.7B-Base-<size>`, on
+> [mlx-audio](https://github.com/Blaizzy/mlx-audio). `<size>` is
+> `8bit` (the default), `6bit`, `5bit`, `4bit` or `bf16`, set with
+> `TTS_MLX_QUANT`. The launcher looks for these folder names.
 
 The legacy deploy script (`legacy/deploy-tts.sh`) accepts any of the
 variants below. Pick interactively or set the `QWEN_TTS_MODEL` env var
@@ -42,6 +49,30 @@ not generate speech or text. The family lists speech activity and turn
 completion among its tasks, and Jev-Tiny gives a streaming decision
 every 160 ms, which makes it a candidate for the listening side of a
 voice agent. We have not run it. Checked on 2 December 2026.
+
+## Citation and license
+
+Qwen3-TTS is the work of the Qwen team at Alibaba Cloud:
+[code](https://github.com/QwenLM/Qwen3-TTS),
+[paper](https://arxiv.org/abs/2601.15621),
+[weights](https://huggingface.co/collections/Qwen/qwen3-tts). The
+weights and the codec are published under Apache-2.0. The authors ask
+for this citation:
+
+```bibtex
+@article{Qwen3-TTS,
+  title={Qwen3-TTS Technical Report},
+  author={Hangrui Hu and Xinfa Zhu and Ting He and Dake Guo and Bin Zhang and Xiong Wang and Zhifang Guo and Ziyue Jiang and Hongkun Hao and Zishan Guo and Xinyu Zhang and Pei Zhang and Baosong Yang and Jin Xu and Jingren Zhou and Junyang Lin},
+  journal={arXiv preprint arXiv:2601.15621},
+  year={2026}
+}
+```
+
+The MLX conversions the Mac server loads are published by
+[mlx-community](https://huggingface.co/mlx-community) and were made with
+[mlx-audio](https://github.com/Blaizzy/mlx-audio). Every project this
+repository builds on is listed in
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 ## Qwen3-TTS family
 
@@ -86,6 +117,10 @@ The streaming server loads two 1.7B models and keeps CUDA graphs and a
 static KV cache for each: **9.8 GB** in total on an RTX 5090, and about
 4.4 GB for each further copy of the clone model.
 
+The Mac server with both models held **6.4 GB** of unified memory with
+the 8-bit weights, 5.6 GB with 6-bit and 4.9 GB with 4-bit (M4 Pro), and
+4 to 5 GB more than that for a moment during the start.
+
 ## Audio output format
 
 Default WAV output: **24 kHz mono 16-bit PCM**. The exact sample rate
@@ -105,6 +140,8 @@ All variants support: `auto`, `chinese`, `english`, `french`, `german`,
 - **Streaming server:** the `language` field takes **full names**:
   `English`, `Chinese`, ... When the field is omitted the server uses
   its default, `English` (`QWEN_TTS_LANGUAGE`).
+- **Mac server:** full names as well. `auto` lets the model decide, and
+  a name the model does not know is refused with `400`.
 - **Legacy v0.1:** the field is short codes (`zh`, `en`, `ja`, ...)
   mapped via the qwen-tts SDK. Omit it to let the model detect the
   language from the text.

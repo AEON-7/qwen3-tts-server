@@ -3,16 +3,18 @@
 One server, four kinds of machine. Each section says what we ran ourselves
 and what we did not.
 
-Every path needs: an NVIDIA GPU with about 10 GB of memory free, 8.5 GB of
-disk for the two models, and 7 GB for the Python environment or about 13 GB
-for the image.
+Sections A to C need: an NVIDIA GPU with about 10 GB of memory free, 8.5 GB
+of disk for the two models, and 7 GB for the Python environment or about
+13 GB for the image. Section D needs an Apple silicon Mac and about 6.3 GB of
+disk.
 
 | Section | Machine | Runs the server | We ran it |
 | --- | --- | --- | --- |
 | A | Linux, x86_64, NVIDIA GPU | yes | yes, but only as Ubuntu 24.04 inside WSL2 (RTX 5090); not on a bare-metal Linux host |
 | B | NVIDIA DGX Spark (arm64) | yes | yes |
 | C | Windows 11 | yes, inside WSL2 | yes: this is our daily setup |
-| D | Mac | no | no |
+| D | Mac, Apple silicon | yes, natively on MLX (`server_mlx.py`) | yes: a MacBook Pro with an M4 Pro and 48 GB, macOS 26.5. No other Mac |
+| D | Mac, Intel | no: it is a client only | no |
 
 ## A. Linux, x86_64, NVIDIA GPU
 
@@ -163,12 +165,132 @@ Desktop was not tested.
 
 ## D. Mac
 
-The server needs CUDA, which a Mac does not have. Do not try to install it
-there. Offer the user these, in this order:
+Check first:
 
-**1. The Mac is the client; the server runs on an NVIDIA machine.** This is
-the path we stand behind. An SSH tunnel brings the port to the Mac without
-opening anything on the network:
+```bash
+uname -sm                                # Darwin arm64 = Apple silicon; Darwin x86_64 = Intel
+sysctl -n hw.memsize | awk '{print $1/1073741824 " GB of memory"}'
+python3.12 --version || uv --version     # one of the two is needed
+df -h . | tail -1                        # about 6.3 GB are needed
+```
+
+An Intel Mac cannot run the server: go to "The Mac as a client" below.
+
+### The server on the Mac (Apple silicon)
+
+`server_mlx.py` is the same server on MLX, Apple's array library. It
+answers the same API, so everything in `connect.md` and `personas.md`
+applies unchanged, and so do `scripts/smoke.py`, `scripts/bench.py` and
+`scripts/voice.py`.
+
+```bash
+git clone https://github.com/AEON-7/qwen3-tts-server
+cd qwen3-tts-server
+bash deploy/install-mac.sh                  # ./venv and both models, about 6 GB: ask the user first
+cp deploy/tts.env.mac deploy/tts.env
+caffeinate -i bash deploy/run-tts-mac.sh    # 127.0.0.1:8002; leave this terminal open
+```
+
+In a second terminal:
+
+```bash
+for i in $(seq 1 60); do
+  curl -sf -m 2 http://127.0.0.1:8002/health | grep -q '"ready":true' && break; sleep 1
+done
+python3 scripts/smoke.py
+```
+
+To run it in the background instead:
+`nohup caffeinate -i bash deploy/run-tts-mac.sh > tts.log 2>&1 &`. The log
+is then `tts.log`.
+
+To stop it, and to see that it has stopped:
+
+```bash
+kill "$(lsof -nP -tiTCP:8002 -sTCP:LISTEN)"      # the server; caffeinate ends with it
+sleep 2; curl -s -m 2 http://127.0.0.1:8002/health || echo stopped
+```
+
+`smoke.py` prints one line per check and ends with `all checks passed`.
+`bench.py` prints a `speed x realtime` column: seconds of speech made per
+second. Above 1.0 the voice stays ahead of its own playback.
+
+What we measured on the M4 Pro with this profile: a described voice
+starts after 0.12 to 0.15 s and runs at about 3.0 to 3.25 times realtime;
+a library voice starts after 0.36 to 0.40 s and runs at 2.2 to 3.0 times
+realtime; one of each at the same moment run at 1.7 and 1.5 times
+realtime. The install took one minute on a fast connection. The server
+was ready 5 to 6 s after the launch command, 21 s on its first start in
+a new folder.
+
+Things that are particular to a Mac:
+
+- **No Docker.** A container on a Mac cannot reach the GPU. Use the
+  Python environment.
+- **Python 3.12** is required by the installer. With `uv` on the PATH
+  the installer lets it fetch Python; otherwise `python3.12` must
+  exist. Either comes from Homebrew (`brew install python@3.12` or
+  `brew install uv`): ask the user first. The scripts in `scripts/` need
+  no environment and ran with the Mac's own `/usr/bin/python3` (3.9).
+- **Weights, disk and memory.** `TTS_MLX_QUANT` names the weights. The
+  Python environment adds 0.5 GB of disk to each row.
+
+  | `TTS_MLX_QUANT` | Download, both models | Memory in use | Memory at the peak during the start |
+  | --- | --- | --- | --- |
+  | `8bit` (default) | 5.8 GB | 6.4 GB | 11 GB |
+  | `6bit` | 5.0 GB | 5.6 GB | 10 GB |
+  | `4bit` | 4.4 GB | 4.9 GB | 9.9 GB |
+
+  On a Mac with 16 GB use `4bit` from the start. We ran a 48 GB Mac
+  only, so tell the user the 16 GB case is untested.
+- **Choosing or changing the weights.** Two places must name the same
+  size: the installer downloads it and `deploy/tts.env` loads it. If
+  they disagree the launcher stops with `model folder not found` and
+  prints the command that fetches the missing size.
+
+  ```bash
+  kill "$(lsof -nP -tiTCP:8002 -sTCP:LISTEN)"      # only if the server runs
+  TTS_MLX_QUANT=4bit bash deploy/install-mac.sh    # 4.4 GB: ask the user first
+  sed -i '' 's/^TTS_MLX_QUANT=.*/TTS_MLX_QUANT=4bit/' deploy/tts.env
+  nohup caffeinate -i bash deploy/run-tts-mac.sh > tts.log 2>&1 &
+  sleep 8; curl -s http://127.0.0.1:8002/health    # "models" names the two folders that are loaded
+  ```
+
+  On a fresh install `deploy/tts.env` does not exist yet: copy
+  `deploy/tts.env.mac` to it first, then run the `sed` line. The folders
+  of the other size stay in `models/`; delete them only if the user
+  asks.
+- **Sleep.** A sleeping Mac serves nothing. `caffeinate -i` prevents
+  idle sleep while the server runs. A MacBook with the lid closed and
+  no external display sleeps anyway.
+- **A language model on the same Mac.** We did not measure speech while
+  a model generates on the same GPU, so measure it there: lock a voice
+  (`personas.md`), then run `python3 scripts/bench.py` while the model
+  generates. Every figure in the `speed x realtime` column must stay
+  above 1.0, or speech will stutter. The last block of the output is a
+  described and a library voice at the same moment. If those two speeds
+  stay above 1.0, keep `QWEN_TTS_LOCK=per-model`. If they do not, set
+  `QWEN_TTS_LOCK=global`: one voice then speaks at full speed and the
+  other waits for it. With one voice at a time the two settings behave
+  alike. The speech server also needs its memory beside the language
+  model: start it when the peak figure of the table above is free.
+- **A library voice starts later than a described one** (0.37 s against
+  0.13 s), because this engine reads the whole reference clip before the
+  first frame. That is normal here and not a fault.
+- **No service unit.** There is no launchd job in the repository. Do not
+  write one unless the user asks for the server to start at login.
+- **Other machines.** The launcher binds to `127.0.0.1`. To serve other
+  machines, `TTS_HOST=0.0.0.0` and the macOS firewall are both the
+  user's decision: ask first. An SSH tunnel from the other machine needs
+  neither.
+
+Play a file with `afplay FILE`.
+
+### The Mac as a client
+
+For an Intel Mac, or when a faster NVIDIA machine already runs the
+server. An SSH tunnel brings the port to the Mac without opening
+anything on the network:
 
 ```bash
 ssh -N -L 8002:127.0.0.1:8002 USER@GPU_HOST      # leave it running
@@ -178,24 +300,15 @@ curl -s http://127.0.0.1:8002/health             # in a second terminal
 From then on everything in `connect.md` works on the Mac with the base URL
 `http://127.0.0.1:8002/v1`. The tunnel adds a little delay to each new
 connection (about 50 ms in our network), and it ends when the terminal
-closes or the connection drops: start it again. Play a file with
-`afplay FILE`. Auditions work from the Mac. `voice.py lock` writes into the
-server's voices folder, so run it on the server's host over SSH.
+closes or the connection drops: start it again. The client scripts run on
+the Mac with its own `python3`: `python3 scripts/smoke.py http://127.0.0.1:8002`
+and `scripts/bench.py` take the address as their first argument,
+`scripts/voice.py` takes `--base`. Auditions work from the Mac.
+`voice.py lock` writes into the server's voices folder, so run it on the
+server's host over SSH, from the repository folder there.
 
-**2. The same model, natively, with MLX.** The Qwen3-TTS weights are
-converted for Apple silicon as `mlx-community/Qwen3-TTS-12Hz-...` and run
-with the `mlx-audio` package. It is a different program with a different
-interface, none of the settings or figures in this repository apply to it,
-and **we have not run it**. Its own documentation gives:
+### A hosted service
 
-```bash
-pip install -U mlx-audio
-python -m mlx_audio.tts.generate --model mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-bf16 --text "Hello, this is a test."
-```
-
-Read https://github.com/Blaizzy/mlx-audio before you rely on it, and tell
-the user it is untested here.
-
-**3. A hosted service.** The speech models of Qwen-Audio-3.1 are offered by
-Alibaba Cloud as an API. They have no downloadable weights, the text leaves
-the machine, and they are billed by use. Only on the user's explicit choice.
+The speech models of Qwen-Audio-3.1 are offered by Alibaba Cloud as an API.
+They have no downloadable weights, the text leaves the machine, and they are
+billed by use. Only on the user's explicit choice.

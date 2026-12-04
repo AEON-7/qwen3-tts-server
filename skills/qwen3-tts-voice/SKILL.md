@@ -7,8 +7,8 @@ description: >
   agent, assistant, bot or persona a voice; design a voice from a description;
   clone a voice or add one to the voice library; make a voice stay the same
   between requests; connect a voice agent or an OpenAI-style client to the
-  server; choose settings for an RTX desktop GPU or an NVIDIA DGX Spark; or
-  check why speech is slow, late or refused.
+  server; choose settings for an RTX desktop GPU, an NVIDIA DGX Spark or an
+  Apple silicon Mac; or check why speech is slow, late or refused.
 ---
 
 # Qwen3-TTS voice: set up, connect, give a persona a voice
@@ -25,8 +25,9 @@ You are working with **qwen3-tts-server**. Facts that never change:
 - There is **no authentication**. The launcher and the Docker command in
   this skill bind it to `127.0.0.1`. Keep that binding unless the user asks
   for more.
-- It needs an **NVIDIA GPU** with about 10 GB of memory free. It does not run
-  on a Mac's GPU (see `references/platforms.md`, section D).
+- It needs an **NVIDIA GPU** with about 10 GB of memory free, or an **Apple
+  silicon Mac**. On the Mac a second server file, `server_mlx.py`, answers
+  the same API on MLX (see `references/platforms.md`, section D).
 
 The repository is https://github.com/AEON-7/qwen3-tts-server. Work from its
 root folder. `agents.md` there is the bring-up runbook; this skill adds the
@@ -37,8 +38,8 @@ choice of machine, the settings, the agent wiring and the voices.
 Ask the user first, and wait for a yes, before you:
 
 1. run anything with `sudo`, or install system packages;
-2. download the models (8.5 GB) or the image (about 13 GB on disk): say the
-   size;
+2. download the models (8.5 GB; on a Mac 5.8 GB, or 4.4 GB for the 4-bit
+   weights) or the image (about 13 GB on disk): say the size;
 3. make the server reachable from other machines (`TTS_HOST`, a firewall
    rule, a port forward);
 4. make it start at boot;
@@ -52,7 +53,8 @@ Never:
 - clone a real person's voice unless the user states they have the right to
   it (their own voice, a licensed voice, a public-domain recording). When
   unsure, use a described voice: it imitates no one;
-- change the pinned versions in `requirements.txt` in passing.
+- change the pinned versions in `requirements.txt` or `requirements-mlx.txt`
+  in passing.
 
 ## 1. Find out what machine this is
 
@@ -67,12 +69,14 @@ grep -qi microsoft /proc/version 2>/dev/null && echo "this Linux is WSL2 on Wind
 | Linux x86_64 with an NVIDIA GPU | `references/platforms.md` A | `deploy/tts.env.rtx5090` |
 | Linux aarch64, GPU name contains `GB10` (NVIDIA DGX Spark) | `references/platforms.md` B | `deploy/tts.env.dgx-spark` |
 | Windows, or Linux that reports WSL2 | `references/platforms.md` C | `deploy/tts.env.rtx5090` |
-| Darwin (a Mac) | `references/platforms.md` D | none: the server runs elsewhere |
-| No NVIDIA GPU, or under 10 GB free | stop and tell the user | |
+| Darwin arm64 (an Apple silicon Mac) | `references/platforms.md` D | `deploy/tts.env.mac` |
+| Darwin x86_64 (an Intel Mac) | `references/platforms.md` D, "The Mac as a client" | none: the server runs elsewhere |
+| Linux or Windows with no NVIDIA GPU, or under 10 GB free | stop and tell the user | |
 
-Which profile, in one rule: **if a large language model generates on the same
-GPU while speech is made, use `dgx-spark`. Otherwise use `rtx5090`.** The
-reasons and every value are in `references/settings.md`.
+Which profile on an NVIDIA machine, in one rule: **if a large language model
+generates on the same GPU while speech is made, use `dgx-spark`. Otherwise use
+`rtx5090`.** A Mac has one profile, `mac`. The reasons and every value are in
+`references/settings.md`.
 
 ## 2. Bring it up
 
@@ -99,11 +103,15 @@ docker run -d --name qwen3-tts --runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all \
 On a DGX Spark add `-e TTS_ENV=/app/deploy/tts.env.dgx-spark` to the
 `docker run -d` command, and read `references/platforms.md` B first.
 
+On a Mac there is no Docker path. Use the commands of
+`references/platforms.md` D.
+
 ## 3. Wait, then check
 
 The port opens only after warm-up. The first start compiles: about 4 minutes
 on an RTX 5090, about 3 minutes on a DGX Spark. Later starts take 30 to 80 s.
-Until then connections are refused; that is not a failure.
+Until then connections are refused; that is not a failure. A Mac compiles
+nothing and is ready within seconds.
 
 ```bash
 for i in $(seq 1 120); do                       # at most 10 minutes
@@ -114,7 +122,8 @@ python3 scripts/smoke.py          # in Docker: docker exec qwen3-tts python3 scr
 ```
 
 `smoke.py` must end without a `FAIL` line. Expect first audio near 0.1 s on
-an RTX 5090 and near 0.33 s on a DGX Spark. For full figures:
+an RTX 5090, near 0.33 s on a DGX Spark, and on an M4 Pro Mac near 0.13 s for
+a described voice and 0.37 s for a library voice. For full figures:
 `python3 scripts/bench.py` (a few minutes of GPU work).
 
 If it does not become ready, use the log table in `agents.md`.
@@ -157,12 +166,14 @@ it writes into the server's `voices/`. The server reads a new voice on first
 use. A restart (`docker restart qwen3-tts` or
 `systemctl --user restart qwen3-tts`, then wait for ready as in section 3)
 encodes every voice at start; do that only when nobody is using the server.
+A new voice needs no restart on a Mac either. To restart there, stop the
+server and start the launcher again (`references/platforms.md` D).
 
 ## 6. Report
 
 ```
 qwen3-tts-server: OK
-- machine: <RTX ... | DGX Spark>, profile <rtx5090 | dgx-spark>
+- machine: <RTX ... | DGX Spark | Mac with ...>, profile <rtx5090 | dgx-spark | mac>
 - address: <host>:8002, reachable from <this machine only | named hosts>
 - smoke test: first audio <ms>, <x> realtime
 - voices in the library: <ids>
@@ -176,6 +187,6 @@ token or a password.
 ## References
 
 - `references/platforms.md`: Linux with an NVIDIA GPU, DGX Spark, Windows with WSL2, Mac
-- `references/settings.md`: both profiles, what each value does, when to change one
+- `references/settings.md`: the profiles, what each value does, when to change one
 - `references/connect.md`: OpenAI-style clients, raw HTTP, a Matrix voice agent, another host
 - `references/personas.md`: describing, auditioning, locking and cloning a voice; persona sheets

@@ -3,6 +3,19 @@
 AEON multi-mode OpenAI-compatible TTS server on faster-qwen3-tts
 (https://github.com/andimarafioti/faster-qwen3-tts).  v2 (2026-09-28)
 
+Origins. The model is Qwen3-TTS by the Qwen team at Alibaba Cloud (Apache-2.0,
+https://github.com/QwenLM/Qwen3-TTS). The engine is faster-qwen3-tts by Andres Marafioti, and this
+file descends from that project's example server:
+  * _to_pcm16 and _wav_header are from its examples/openai_server.py; the request model, the speech
+    endpoint and the streamed response follow that file's structure, and _run_stream relays chunks from
+    a producer thread the way its _stream_chunks does;
+  * _sample_nosync follows faster_qwen3_tts/sampling.py (sample_logits);
+  * _gen_frames_nosync follows faster_qwen3_tts/streaming.py (fast_generate_streaming);
+  * _stream_audio and _stream_audio_sl follow the two-phase streaming decode of faster_qwen3_tts/model.py,
+    and _decode_eager and _decode_np use its decode call.
+Portions Copyright (c) 2026 Andres Marafioti, MIT License: the notice follows this docstring. Every
+project this file builds on is listed in THIRD_PARTY_NOTICES.md.
+
 Supports Matrix voip / Hermes contracts:
   - voice_design  (model qwen3-tts)      -> live-streamed VoiceDesign
   - voice_clone   (model qwen3-tts-clone)-> live-streamed Base ICL clone
@@ -50,6 +63,32 @@ v2.3 (2026-09-28, s10): cap headroom for short lines with many pauses.
     "Well..." = 1 break; "192.168.0.10" = 0). Base 25 -> 35 frames. Both only RAISE the cap:
     cap = ceil(1.6*est + 35). Pause-heavy lines ran at up to 0.82 of the v2.2 cap.
 """
+# ---------------------------------------------------------------------------
+# Portions of this file are adapted from faster-qwen3-tts
+# (https://github.com/andimarafioti/faster-qwen3-tts), distributed under this license:
+#
+# MIT License
+#
+# Copyright (c) 2026 Andres Marafioti
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# ---------------------------------------------------------------------------
 from __future__ import annotations
 
 import argparse

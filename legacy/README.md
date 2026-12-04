@@ -42,3 +42,12 @@ Read by `legacy/deploy-tts.sh`:
 
 Request fields: `input`, `voice` (the voice description), `response_format` (`wav`, `flac`, `mp3`),
 `language` as a short code (`en`, `zh`, ...). Measured on a DGX Spark: 1.48 s to synthesize a 1.92 s clip.
+
+## Credits
+
+The v0.1 build wraps the Qwen team's own [`qwen-tts`](https://github.com/QwenLM/Qwen3-TTS) package
+(Apache-2.0) and serves `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` (Apache-2.0). Its image starts from
+our [vLLM](https://github.com/vllm-project/vllm) image (Apache-2.0), installs SoX and PyAV, and tries to
+build [flash-attention](https://github.com/Dao-AILab/flash-attention) (BSD-3-Clause). The citation for the
+model and the full list are in [../README.md](../README.md#credits-and-citations) and
+[../THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

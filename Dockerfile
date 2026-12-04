@@ -17,7 +17,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install -r requirements.txt
 
-COPY server.py ./
+COPY server.py THIRD_PARTY_NOTICES.md ./
 COPY deploy/run-tts.sh deploy/tts.env.rtx5090 deploy/tts.env.dgx-spark ./deploy/
 COPY scripts/smoke.py ./scripts/
 

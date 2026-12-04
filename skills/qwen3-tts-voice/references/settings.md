@@ -2,8 +2,9 @@
 
 Settings are environment variables in the file `TTS_ENV` points at
 (`deploy/tts.env` by default; in the image, `/app/deploy/tts.env.rtx5090`).
-Two profiles are in `deploy/`. A variable
-passed in the environment (`-e NAME=value` in Docker) wins over the file.
+Three profiles are in `deploy/`: two for NVIDIA machines and one for a Mac.
+A variable passed in the environment (`-e NAME=value` in Docker) wins over
+the file.
 
 ## Which profile
 
@@ -11,6 +12,7 @@ passed in the environment (`-e NAME=value` in Docker) wins over the file.
 | --- | --- | --- |
 | A desktop card that speech has mostly to itself | `tts.env.rtx5090` | A described voice and a library voice may generate at once; the first chunk is small, so audio starts sooner |
 | Shared with a large LLM that generates while speech is made (DGX Spark) | `tts.env.dgx-spark` | One generation at a time, one compile thread, so speech does not fight the LLM |
+| An Apple silicon Mac | `tts.env.mac` | A different engine (MLX) with its own, shorter list of settings: see "On a Mac" below |
 
 ## The values that differ
 
@@ -25,6 +27,33 @@ Everything else is the same in both: `QWEN_TTS_COMPILE=max-autotune-no-cudagraph
 `QWEN_TTS_MAX_SEQ_LEN=2048`, `QWEN_TTS_CLONE_REF_CTX=25`,
 `QWEN_TTS_DECODE_LOOP=synclight`, `QWEN_TTS_LIVE_MAX_CHARS=300`, clone sampling
 `0.5` / `30` / `0.9`, the runaway cap `1.6` and `35`, trailing-silence stop off.
+
+## On a Mac
+
+`deploy/tts.env` (a copy of `deploy/tts.env.mac`) is read by
+`deploy/run-tts-mac.sh`, which hands the values to `server_mlx.py`. Edit
+`deploy/tts.env`, then stop the server and start the launcher again; it
+is back within seconds.
+
+| Variable | `mac` | What it does |
+| --- | --- | --- |
+| `TTS_MLX_QUANT` | `8bit` | The weights: `8bit`, `6bit`, `5bit`, `4bit` or `bf16`. Each size is its own download (`TTS_MLX_QUANT=4bit bash deploy/install-mac.sh`) |
+| `QWEN_TTS_CHUNK_SIZE` | `4` | Codec frames per chunk, one size for the whole stream. There is no chunk schedule on a Mac |
+| `QWEN_TTS_LOCK` | `per-model` | As above. On an M4 Pro both voices stay above 1.5 times realtime side by side |
+
+The clone sampling values, `QWEN_TTS_LIVE_MAX_CHARS` and the runaway cap
+are the same as in the other profiles. The variables for compiling, CUDA
+graphs, model copies and the reference context do not exist on a Mac.
+
+| The user wants | Change | Cost, as we measured it on an M4 Pro |
+| --- | --- | --- |
+| Less memory (a 16 GB Mac), or more speed | `TTS_MLX_QUANT=4bit` | 4.9 GB in place of 6.4 GB, 4.15 in place of 3.25 times realtime. In our check (48 takes per size, transcribed by Whisper, cloned takes compared with their reference clip) the 4-bit speech was as correct as the 8-bit speech. We ran no listening test, so let the user hear both |
+| The earliest possible first audio | `QWEN_TTS_CHUNK_SIZE=2` | A described voice starts after about 0.09 s in place of 0.13 s, and speed drops from 3.26 to 2.92 times realtime |
+| Speech beside a language model that generates on the same Mac | Measure first: `python3 scripts/bench.py` while the model generates. Keep `per-model` if the last block (two voices at once) stays above 1.0 times realtime, else `QWEN_TTS_LOCK=global` | Not measured by us. With `global` the second of two voices waits for the first |
+
+Leave `QWEN_TTS_CHUNK_SIZE=8` and `TTS_MLX_QUANT=bf16` alone: 8 frames
+gave later first audio (0.23 s) for under 3 percent more speed, and the
+bf16 weights were slower than every quantized size.
 
 ## When to change a value
 
@@ -87,6 +116,10 @@ For speech that is played as it arrives:
   that when the listener interrupts.
 - `temperature`, `top_k`, `top_p` apply to library voices only. Described
   voices use fixed sampling.
+- `"xvec_only": true` on a library voice clones from the speaker embedding
+  alone. On a Mac that starts sooner than with the transcript (0.2 s
+  against 0.37 s in one test), though not as soon as a described voice
+  (0.13 s); how close the voice stays was not measured.
 - `speed` and `seed` are accepted and ignored.
 
 ## Settings on a voice agent
@@ -120,3 +153,4 @@ slowest part of a turn, not speech.
 | --- | --- |
 | Both models, as shipped | 9.8 GB on an RTX 5090, about 9 GB on a DGX Spark |
 | Each further copy of the clone model | about 4.4 GB |
+| On a Mac, both models: 8-bit, 6-bit, 4-bit weights | 6.4 GB, 5.6 GB, 4.9 GB of unified memory (11, 10 and 9.9 GB at the peak during the start) |

@@ -1,0 +1,14 @@
+# Versions the MLX server (server_mlx.py) runs on: Apple silicon, macOS 26, Python 3.12.
+# pip:  pip install -r requirements-mlx.txt
+# uv:   uv pip install -r requirements-mlx.txt
+mlx==0.32.5
+mlx-audio==0.6.9
+transformers==5.26.0
+tokenizers==0.23.3
+fastapi==0.165.1
+uvicorn==0.55.0
+starlette==1.10.0
+pydantic==2.14.4
+soundfile==0.14.0
+numpy==2.5.5
+huggingface_hub==2.5.0

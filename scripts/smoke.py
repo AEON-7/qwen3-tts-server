@@ -64,8 +64,9 @@ def timing(name, body, rate):
 
 health = get("/health")
 rate = int(health.get("sample_rate", 24000))
-check("health", bool(health.get("ready")) and health.get("backend") == "faster-qwen3-tts",
-      f"status={health.get('status')} schedule={health.get('chunk_schedule')} lock={health.get('lock_mode')} "
+check("health", bool(health.get("ready")) and health.get("backend") in ("faster-qwen3-tts", "mlx-audio"),
+      f"status={health.get('status')} backend={health.get('backend')} schedule={health.get('chunk_schedule')} "
+      f"lock={health.get('lock_mode')} "
       f"voices={health.get('voice_count')}")
 models = [m["id"] for m in get("/v1/models")["data"]]
 check("models", "qwen3-tts" in models or "qwen3-tts-clone" in models, ", ".join(models))

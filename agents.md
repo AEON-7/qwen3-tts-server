@@ -13,6 +13,11 @@ is the `:streaming` tag); see
 `"backend": "faster-qwen3-tts"` and `"ready"`; v0.1 reports only
 `{"status":"ok","model_loaded":true}`.
 
+On an Apple silicon Mac (`uname -sm` prints `Darwin arm64`) skip to
+[Bring-up: Apple silicon Mac](#bring-up-apple-silicon-mac). There the
+server is `server_mlx.py`, on MLX, with the same API; `/health` reports
+`"backend": "mlx-audio"`.
+
 For the choice of machine (Linux, DGX Spark, Windows with WSL2, Mac), the
 reasons behind the settings, connecting an agent and giving a persona a
 voice, read the skill in
@@ -86,6 +91,46 @@ docker run -d --name qwen3-tts --runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all \
   --restart unless-stopped "$IMAGE"
 ```
 
+## Bring-up: Apple silicon Mac
+
+Preconditions: an Apple silicon Mac; Python 3.12 (`python3.12 --version`)
+or `uv`; about 6.3 GB of disk (5.8 GB of weights, 0.5 GB for the Python
+environment); HTTPS to `github.com`, `huggingface.co` and `pypi.org` for
+the install, none at run time. The server held 6.4 GB of memory on our
+48 GB Mac and 11 GB at its peak during the start. On a 16 GB Mac use
+`TTS_MLX_QUANT=4bit` in both lines that name it below (a 4.4 GB
+download, 4.9 GB of memory, 9.9 GB at the peak; not tested on such a
+Mac). Do not use Docker on a
+Mac: a container there cannot reach the GPU.
+
+```bash
+git clone https://github.com/AEON-7/qwen3-tts-server
+cd qwen3-tts-server
+bash deploy/install-mac.sh                  # venv + both models; for 4 bit: TTS_MLX_QUANT=4bit bash deploy/install-mac.sh
+cp deploy/tts.env.mac deploy/tts.env        # for 4 bit: then set TTS_MLX_QUANT=4bit in deploy/tts.env
+nohup caffeinate -i bash deploy/run-tts-mac.sh > tts.log 2>&1 &     # or in a terminal of its own, without nohup and &
+```
+
+`caffeinate -i` keeps the Mac from sleeping while the server runs. The
+server is ready within seconds (21 s on its first start in a new
+folder). Wait for it, then run the smoke test, both as below; the log
+is `tts.log`. To stop it: `kill "$(lsof -nP -tiTCP:8002 -sTCP:LISTEN)"`.
+`curl -s http://127.0.0.1:8002/health` names the two loaded model
+folders under `models`, which shows the weights in use.
+
+| Log line or message | Cause | Fix |
+| --- | --- | --- |
+| `python3.12: command not found` during install | no Python 3.12 and no `uv` | `brew install python@3.12` or `brew install uv` (ask the user first) |
+| `settings file not found` | no `deploy/tts.env` | `cp deploy/tts.env.mac deploy/tts.env` |
+| `model folder not found` | the weights named by `TTS_MLX_QUANT` are not in `models/` | run the install command the message prints |
+| `this installer is for Apple silicon Macs` | an Intel Mac, or not a Mac | the Mac is then a client only; see the skill's `references/platforms.md`, section D |
+| `You are using a model of type qwen3_tts to instantiate a model of type` at each start | a notice from the `transformers` package while a model loads | none: it is not a failure |
+
+Nothing else in this file is different on a Mac except: there is no
+systemd unit, no Docker path and no compile step. As on the other
+machines, a new voice is used at once without a restart; a restart only
+encodes the voices ahead of their first use.
+
 ## Wait for ready
 
 The first start compiles and warms up: about four minutes on an RTX
@@ -143,6 +188,7 @@ addresses into checked-in files; use a variable such as `TTS_HOST`.
 ```bash
 systemctl --user stop qwen3-tts                 # Python environment
 docker rm -f qwen3-tts                          # Docker
+kill "$(lsof -nP -tiTCP:8002 -sTCP:LISTEN)"    # Mac
 ```
 
 Models, voices and the compile cache stay on disk.
@@ -151,9 +197,10 @@ Models, voices and the compile cache stay on disk.
 
 - Don't bind port 8002 to a public interface. The server has no
   authentication.
-- Don't change the pinned versions in `requirements.txt` in passing. The
-  server reaches into the engine's internals; a new engine version needs
-  a test run with `scripts/smoke.py` and a listen to the audio.
+- Don't change the pinned versions in `requirements.txt` or
+  `requirements-mlx.txt` in passing. `server.py` reaches into its
+  engine's internals; a new engine version on either machine needs a
+  test run with `scripts/smoke.py` and a listen to the audio.
 - Don't enable the unit at boot, open a firewall or add voices unless
   the user asked for it.
 
@@ -161,7 +208,7 @@ Models, voices and the compile cache stay on disk.
 
 ```
 qwen3-tts-server bring-up: OK
-- build: streaming server, profile <rtx5090 | dgx-spark>
+- build: streaming server, profile <rtx5090 | dgx-spark | mac>
 - address: <host>:8002
 - models: qwen3-tts, qwen3-tts-clone
 - voices in the library: <n>
